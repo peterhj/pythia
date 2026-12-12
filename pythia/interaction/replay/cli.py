@@ -1,0 +1,235 @@
+"""CLI for Partial Observation Replay (`python3 -m pythia.interaction.replay`).
+
+Subcommands:
+    inspect  Inspect reconstructed BaseVFS and reverse-engineered git pins at a turn.
+    echo     Echo recorded trace turns from --turn through the tool interceptor.
+    run      Run live multi-turn rollouts against an OpenAI-compatible ChatCompletions endpoint.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import signal
+import sys
+from typing import List, Optional, Set
+
+from ..chat_completions import ChatCompletionsModel
+from ..model import SampleParams
+from ..model_catalog import BUILTIN_MODEL_CATALOG
+from .interceptor import PartialObservationReplay
+from .rollout import TraceEchoSampler, parse_trace_spec, run_branch_rollout, run_model_rollout
+from .trace import parse_interaction_trace
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    trace = parse_interaction_trace(args.trace, default_cwd=args.workspace)
+    turn = args.turn if args.turn is not None else len(trace.tool_turns) // 2
+    replay = PartialObservationReplay(
+        trace,
+        turn,
+        workspace_root=args.workspace,
+        exec_policy=args.exec_policy,
+        repro=args.repro,
+        enable_git_backing=not args.no_git,
+        enable_time_travel_bwd=not args.no_time_travel,
+    )
+    ctx = replay.prompt_context()
+    print(
+        f"Trace: {trace.path} ({trace.total_lines} lines, {len(trace.tool_turns)} tool turns, "
+        f"{len(trace.compaction_lines)} compactions)"
+    )
+    print(
+        f"Branch turn: {replay.branch_at_turn} | ExecPolicy: {replay.exec_policy} | "
+        f"Repro: {replay.repro.requested_level} (bwrap={replay.repro.use_bwrap}) | Active prompt items: {len(ctx)}"
+    )
+    print("BaseVFS stats:", json.dumps(replay.base_vfs.stats, indent=2))
+    non_fallback = [
+        (r, p) for r, p in replay.git_pins.items()
+        if p.provenance not in ("head_fallback", "head_fallback_lazy") or args.all_repos
+    ]
+    print(f"Git repo pins ({len(replay.git_pins)} discovered, showing {len(non_fallback)} active/matched):")
+    for r, p in sorted(non_fallback):
+        sha = p.commit_sha[:10] if p.commit_sha else "None"
+        print(f"  {r:36s} sha={sha:10s} prov={p.provenance:24s} commit_turn={p.commit_turn} events={len(p.commit_events)}")
+    if args.show_files:
+        print(f"BaseVFS explicit files ({len(replay.base_vfs.files)}):")
+        for fp, st in sorted(replay.base_vfs.files.items())[: args.show_files]:
+            info = f"lines={len(st.lines)}" if st.kind == "complete" else f"sparse={len(st.line_map)}"
+            print(f"  [{st.kind:8s}] ({st.provenance:15s}) {fp} ({info})")
+    return 0
+
+
+def cmd_echo(args: argparse.Namespace) -> int:
+    trace = parse_interaction_trace(args.trace, default_cwd=args.workspace)
+    turn = args.turn
+    replay = PartialObservationReplay(
+        trace,
+        turn,
+        workspace_root=args.workspace,
+        exec_policy=args.exec_policy,
+        repro=args.repro,
+        enable_git_backing=not args.no_git,
+        enable_time_travel_bwd=not args.no_time_travel,
+        allow_sandbox_exec=not args.no_sandbox,
+    )
+    if args.non_stop:
+        handle = replay.fork_branch("echo_audit")
+        counts: Counter = Counter()
+        prov_counts: Counter = Counter()
+        opt_counts: Counter = Counter()
+        turns_slice = trace.tool_turns[turn : turn + args.steps]
+        for t in turns_slice:
+            res = handle.step(t.name, t.arguments)
+            counts[res.status.value] += 1
+            prov_counts[res.provenance.split("(")[0]] += 1
+            for src in res.optimistic_sources:
+                opt_counts[src] += 1
+            if args.verbose:
+                cmd_preview = str(t.arguments.get("cmd") or t.arguments.get("patch") or "")[:72].replace("\n", " ")
+                print(f"  turn {t.turn_idx:4d} {t.name:12s} -> {res.status.value:21s} ({res.provenance:18s}) | {cmd_preview}")
+        print(
+            f"Trace-echo audit ({len(turns_slice)} turns from turn {turn} in {trace.path.name}, "
+            f"exec_policy={replay.exec_policy}, repro={replay.repro.requested_level}, bwrap={replay.repro.use_bwrap}):"
+        )
+        print("  status counts    :", dict(counts))
+        print("  provenance counts:", dict(prov_counts))
+        if opt_counts:
+            print("  optimistic uses  :", dict(opt_counts))
+        print("  dirty CoW overlay:", len(handle.branch.overlay), "files")
+    else:
+        sampler = TraceEchoSampler(trace, turn, max_turns=args.steps)
+        rollout = run_branch_rollout(replay, sampler, policy=args.policy, max_steps=args.steps + 1)
+        print(json.dumps(rollout.summary_dict(), indent=2))
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    def _on_sigterm(_signum, _frame) -> None:
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+
+    auth_mode = "none" if not args.api_key else "bearer"
+    binding = BUILTIN_MODEL_CATALOG.bind(
+        "chat-completions",
+        args.model,
+        endpoint_url=args.endpoint_url,
+        endpoint_auth=auth_mode,
+    )
+    model = ChatCompletionsModel(
+        binding=binding,
+        api_key=(args.api_key or None),
+        request_timeout_seconds=args.request_timeout,
+    )
+    out_p = Path(args.out)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    tot_tokens = 0
+    unique_ids: Set[int] = set()
+    tot_statuses: Counter = Counter()
+
+    with open(out_p, "w", encoding="utf-8") as f:
+        for i, raw_spec in enumerate(args.traces):
+            if args.max_total_tokens > 0 and tot_tokens >= args.max_total_tokens:
+                print(f"Reached --max-total-tokens {args.max_total_tokens} (tot={tot_tokens}); stopping.", flush=True)
+                break
+            tp, explicit_turn = parse_trace_spec(raw_spec)
+            params = SampleParams(
+                max_output_tokens=args.max_output_tokens,
+                temperature=args.temperature,
+                top_p=args.top_p,
+                seed=(args.seed + i * 100) if args.seed is not None else None,
+                token_trace=(args.token_trace or None),
+            )
+            try:
+                rec = run_model_rollout(
+                    model,
+                    tp,
+                    model_name=args.model,
+                    workspace_root=args.workspace,
+                    branch_at_turn=explicit_turn,
+                    sample_params=params,
+                    exec_policy=args.exec_policy,
+                    repro=args.repro,
+                )
+            except Exception as exc:
+                print(f"[{i+1:2d}/{len(args.traces)}] {Path(tp).name:24s} ERROR {type(exc).__name__}: {exc}", flush=True)
+                continue
+            f.write(json.dumps(rec) + "\n")
+            f.flush()
+            tot_tokens += rec.get("total_sampled_tokens", 0)
+            for s in rec.get("samples", []):
+                unique_ids.update(s.get("sample_token_ids", []))
+            tot_statuses.update(rec.get("tool_status_counts", {}))
+            print(
+                f"[{i+1:2d}/{len(args.traces)}] {rec.get('trace','?'):24s} "
+                f"pin={rec.get('git_pin','?'):24s} steps={rec.get('num_steps',0)} "
+                f"tok={rec.get('total_sampled_tokens',0):5d} wall={rec.get('total_wall_sec',0):5.1f}s "
+                f"tools={rec.get('tool_status_counts',{})}",
+                flush=True,
+            )
+
+    print(
+        f"\nRollout summary: {len(args.traces)} traces, {tot_tokens} sampled tokens "
+        f"({len(unique_ids)} unique IDs), tool statuses={dict(tot_statuses)}"
+    )
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(description="Pythia Partial Observation Replay CLI")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_ins = sub.add_parser("inspect", help="Inspect reconstructed BaseVFS and reverse-engineered git pins")
+    p_ins.add_argument("trace", help="Path to interaction JSONL trace")
+    p_ins.add_argument("--turn", type=int, default=None, help="Branch turn index (default: midpoint)")
+    p_ins.add_argument("--workspace", default=str(Path.cwd()), help="Workspace root directory")
+    p_ins.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
+    p_ins.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_ins.add_argument("--no-git", action="store_true")
+    p_ins.add_argument("--no-time-travel", action="store_true")
+    p_ins.add_argument("--all-repos", action="store_true")
+    p_ins.add_argument("--show-files", type=int, default=0)
+    p_ins.set_defaults(func=cmd_inspect)
+
+    p_echo = sub.add_parser("echo", help="Echo recorded trace turns from --turn through the tool interceptor")
+    p_echo.add_argument("trace", help="Path to interaction JSONL trace")
+    p_echo.add_argument("--turn", type=int, required=True)
+    p_echo.add_argument("--steps", type=int, default=20)
+    p_echo.add_argument("--workspace", default=str(Path.cwd()))
+    p_echo.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
+    p_echo.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_echo.add_argument("--policy", choices=("optimistic", "pessimistic", "prefix"), default=None)
+    p_echo.add_argument("--non-stop", action="store_true")
+    p_echo.add_argument("--no-git", action="store_true")
+    p_echo.add_argument("--no-time-travel", action="store_true")
+    p_echo.add_argument("--no-sandbox", action="store_true")
+    p_echo.add_argument("--verbose", action="store_true")
+    p_echo.set_defaults(func=cmd_echo)
+
+    p_run = sub.add_parser("run", help="Run live model rollouts inside partial-observation replay")
+    p_run.add_argument("--endpoint-url", required=True)
+    p_run.add_argument("--model", required=True)
+    p_run.add_argument("--api-key", default="", help="Optional bearer API key (empty => endpoint_auth='none')")
+    p_run.add_argument("--workspace", required=True)
+    p_run.add_argument("--traces", nargs="+", required=True, help="Trace paths, optionally with `@turn` suffix")
+    p_run.add_argument("--out", required=True, help="Output JSONL path")
+    p_run.add_argument("--max-total-tokens", type=int, default=0)
+    p_run.add_argument("--max-output-tokens", type=int, default=None)
+    p_run.add_argument("--temperature", type=float, default=None)
+    p_run.add_argument("--top-p", type=float, default=None)
+    p_run.add_argument("--seed", type=int, default=None)
+    p_run.add_argument("--token-trace", default="token_ids", help="SampleParams.token_trace (e.g. token_ids or empty)")
+    p_run.add_argument("--request-timeout", type=float, default=1800.0)
+    p_run.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
+    p_run.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_run.set_defaults(func=cmd_run)
+
+    args = p.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
