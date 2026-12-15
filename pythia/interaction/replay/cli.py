@@ -140,6 +140,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
     tot_tokens = 0
+    tot_out_tokens = 0
     unique_ids: Set[int] = set()
     tot_statuses: Counter = Counter()
 
@@ -149,13 +150,24 @@ def cmd_run(args: argparse.Namespace) -> int:
                 print(f"Reached --max-total-tokens {args.max_total_tokens} (tot={tot_tokens}); stopping.", flush=True)
                 break
             tp, explicit_turn = parse_trace_spec(raw_spec)
+            tok_trace = None if (not args.token_trace or args.token_trace.lower() == "none") else args.token_trace
+            extra = {"reasoning_effort": args.reasoning_effort} if args.reasoning_effort else None
             params = SampleParams(
                 max_output_tokens=args.max_output_tokens,
                 temperature=args.temperature,
                 top_p=args.top_p,
                 seed=(args.seed + i * 100) if args.seed is not None else None,
-                token_trace=(args.token_trace or None),
+                token_trace=tok_trace,
+                extra=extra,
             )
+            save_target: Optional[Path] = None
+            if args.save:
+                sp = Path(args.save)
+                save_target = sp if len(args.traces) == 1 else sp.with_name(f"{sp.name}_{i:02d}_{Path(tp).stem}")
+            elif args.save_dir:
+                sd = Path(args.save_dir)
+                turn_tag = f"t{explicit_turn}" if explicit_turn is not None else "mid"
+                save_target = sd / f"{i:02d}_{Path(tp).stem}_{turn_tag}"
             try:
                 rec = run_model_rollout(
                     model,
@@ -166,6 +178,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     sample_params=params,
                     exec_policy=args.exec_policy,
                     repro=args.repro,
+                    save_path=save_target,
+                    save_log_reasoning=args.save_log_reasoning,
                 )
             except Exception as exc:
                 print(f"[{i+1:2d}/{len(args.traces)}] {Path(tp).name:24s} ERROR {type(exc).__name__}: {exc}", flush=True)
@@ -173,20 +187,23 @@ def cmd_run(args: argparse.Namespace) -> int:
             f.write(json.dumps(rec) + "\n")
             f.flush()
             tot_tokens += rec.get("total_sampled_tokens", 0)
+            tot_out_tokens += rec.get("total_output_tokens", 0)
             for s in rec.get("samples", []):
                 unique_ids.update(s.get("sample_token_ids", []))
             tot_statuses.update(rec.get("tool_status_counts", {}))
+            disp_tok = rec.get("total_sampled_tokens") or rec.get("total_output_tokens", 0)
             print(
                 f"[{i+1:2d}/{len(args.traces)}] {rec.get('trace','?'):24s} "
                 f"pin={rec.get('git_pin','?'):24s} steps={rec.get('num_steps',0)} "
-                f"tok={rec.get('total_sampled_tokens',0):5d} wall={rec.get('total_wall_sec',0):5.1f}s "
-                f"tools={rec.get('tool_status_counts',{})}",
+                f"out={disp_tok:5d} stop={rec.get('final_stop_reason','?')} "
+                f"wall={rec.get('total_wall_sec',0):5.1f}s tools={rec.get('tool_status_counts',{})}",
                 flush=True,
             )
 
     print(
-        f"\nRollout summary: {len(args.traces)} traces, {tot_tokens} sampled tokens "
-        f"({len(unique_ids)} unique IDs), tool statuses={dict(tot_statuses)}"
+        f"\nRollout summary: {len(args.traces)} traces, {tot_out_tokens} output tokens "
+        f"({tot_tokens} traced token IDs, {len(unique_ids)} unique IDs), "
+        f"tool statuses={dict(tot_statuses)}"
     )
     return 0
 
@@ -273,10 +290,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_run.add_argument("--temperature", type=float, default=None)
     p_run.add_argument("--top-p", type=float, default=None)
     p_run.add_argument("--seed", type=int, default=None)
-    p_run.add_argument("--token-trace", default="token_ids", help="SampleParams.token_trace (e.g. token_ids or empty)")
+    p_run.add_argument("--reasoning-effort", default=None, help="Optional SampleParams.extra['reasoning_effort']")
+    p_run.add_argument("--token-trace", default="token_ids", help="SampleParams.token_trace (e.g. token_ids, none, or empty)")
     p_run.add_argument("--request-timeout", type=float, default=1800.0)
     p_run.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
     p_run.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_run.add_argument("--save", default="", help="Pythia CLI save prefix (PREFIX.jsonl + PREFIX._private/context.jsonl)")
+    p_run.add_argument("--save-dir", default="", help="Directory for per-trace Pythia CLI saves")
+    p_run.add_argument("--save-log-reasoning", choices=("nil", "assistant"), default="nil")
     p_run.set_defaults(func=cmd_run)
 
     p_ts = sub.add_parser("timestamps", help="Infer timestamps for a trace or evaluate against recorded timestamps")

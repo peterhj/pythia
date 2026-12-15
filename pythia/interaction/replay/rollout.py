@@ -19,6 +19,8 @@ import time
 from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, Sequence, Tuple, Union
 import uuid
 
+from .._cli_save import CliSave, CliSaveWriter, prepare_cli_save, save_prefix
+from ..items import summarize_turn_usage
 from ..model import Model, ModelContextWindowError, SampleParams
 from .coldstart import BranchColdstartManager
 from .environment import ReplayEnvironment
@@ -317,11 +319,17 @@ def run_model_rollout(
     enable_coldstart: bool = True,
     max_steps: Optional[int] = None,
     on_step: Optional[Callable[[Dict[str, Any]], None]] = None,
+    save_path: Optional[Union[str, Path]] = None,
+    save_log_reasoning: str = "nil",
 ) -> Dict[str, Any]:
     """Run one live multi-turn rollout against any `pythia.interaction.Model` inside partial-observation replay.
 
     Leaves context/output caps to Pythia and the model itself (`max_steps=None` runs until natural end_turn).
     Automatically handles `ModelContextWindowError` and `icron compact()` via `BranchColdstartManager`.
+
+    When `save_path` is given, writes the branched interaction incrementally using Pythia's canonical CLI save
+    layout (`prepare_cli_save` + `CliSaveWriter`: `PREFIX.jsonl` public log, `PREFIX._private/context.jsonl`
+    full log, and `PREFIX.summary.md` if coldstart compaction fires), identical to a regular Pythia session.
     """
     if isinstance(trace_or_replay, PartialObservationReplay):
         eng = trace_or_replay
@@ -382,11 +390,33 @@ def run_model_rollout(
         status_counts: Counter = Counter()
         t_start = time.monotonic()
         n_compactions = 0
+        final_assistant_text = ""
+
+        cli_save: Optional[CliSave] = None
+        save_writer: Optional[CliSaveWriter] = None
+        save_summary_path: Optional[Path] = None
+        if save_path is not None:
+            sp = Path(save_path)
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            cli_save = prepare_cli_save(sp, resume=False, reasoning=save_log_reasoning)
+            save_writer = CliSaveWriter(cli_save, reasoning=save_log_reasoning)
+            cl = cli_save.compaction_log()
+            save_summary_path = cl.summary_path if cl is not None else None
+
+        def _flush_save(cs_mgr_obj: Optional[BranchColdstartManager]) -> None:
+            if save_writer is not None:
+                save_writer.save(ctx)
+            if save_summary_path is not None and cs_mgr_obj is not None and cs_mgr_obj.summary_path.is_file():
+                save_summary_path.write_text(
+                    cs_mgr_obj.summary_path.read_text(encoding="utf-8", errors="replace"),
+                    encoding="utf-8",
+                )
 
         with tempfile.TemporaryDirectory(prefix="por_coldstart_") as cs_td:
             cs_mgr = BranchColdstartManager(branch_id, Path(cs_td)) if enable_coldstart else None
             if cs_mgr is not None:
                 cs_mgr.sync_to_branch(ctx, handle)
+            _flush_save(cs_mgr)
 
             step_idx = 0
             while max_steps is None or step_idx < max_steps:
@@ -399,6 +429,7 @@ def run_model_rollout(
                     sample = model.sample(ctx, tools=env.tool_specs, sample_params=step_params)
                 except ModelContextWindowError:
                     if cs_mgr is not None and cs_mgr.compact(ctx, env.tool_specs, handle):
+                        _flush_save(cs_mgr)
                         sample = model.sample(ctx, tools=env.tool_specs, sample_params=step_params)
                     else:
                         raise
@@ -408,11 +439,16 @@ def run_model_rollout(
                     and cs_mgr is not None
                     and cs_mgr.compact(ctx, env.tool_specs, handle)
                 ):
+                    _flush_save(cs_mgr)
                     sample = model.sample(ctx, tools=env.tool_specs, sample_params=step_params)
 
                 ctx.extend(sample.context_items())
                 if cs_mgr is not None:
                     cs_mgr.sync_to_branch(ctx, handle)
+                _flush_save(cs_mgr)
+
+                if sample.last_assistant_text:
+                    final_assistant_text = str(sample.last_assistant_text)
 
                 tok_ids: List[int] = []
                 prompt_toks = 0
@@ -423,11 +459,14 @@ def run_model_rollout(
                     if sample.tokens.prefix_token_ids is not None:
                         prompt_toks = int(sample.tokens.prefix_offset or 0) + len(sample.tokens.prefix_token_ids)
                     cached_toks = int(sample.tokens.prefix_offset or 0)
+                out_toks = len(tok_ids)
                 if getattr(sample, "usage", None) is not None:
                     if getattr(sample.usage, "input_tokens", None) and prompt_toks == 0:
                         prompt_toks = int(sample.usage.input_tokens)
                     if getattr(sample.usage, "cached_input_tokens", None):
                         cached_toks = int(sample.usage.cached_input_tokens)
+                    if getattr(sample.usage, "output_tokens", None):
+                        out_toks = int(sample.usage.output_tokens)
 
                 step_rec: Dict[str, Any] = {
                     "step_idx": step_idx,
@@ -435,6 +474,7 @@ def run_model_rollout(
                     "stop_reason": str(sample.stop_reason or ""),
                     "prompt_tokens": prompt_toks,
                     "cached_tokens": cached_toks,
+                    "output_tokens": out_toks,
                     "num_sample_tokens": len(tok_ids),
                     "sample_token_ids": tok_ids,
                     "has_assistant_text": bool(sample.last_assistant_text),
@@ -453,10 +493,12 @@ def run_model_rollout(
                 ctx.extend(env_res.context_items())
                 if cs_mgr is not None:
                     cs_mgr.sync_to_branch(ctx, handle)
+                _flush_save(cs_mgr)
 
                 if compact_requests and cs_mgr is not None:
                     compact_requests.clear()
                     cs_mgr.compact(ctx, env.tool_specs, handle)
+                    _flush_save(cs_mgr)
 
                 for r in env.exec_log[before_n:]:
                     status_counts[r.status.value] += 1
@@ -474,8 +516,28 @@ def run_model_rollout(
                 step_idx += 1
 
             n_compactions = cs_mgr.compactions if cs_mgr is not None else 0
+            if samples_out and not ctx.pending_tool_calls():
+                summary_item = summarize_turn_usage(
+                    ctx.items,
+                    elapsed_seconds=max(0.0, time.monotonic() - t_start),
+                )
+                ctx.append(summary_item)
+                _flush_save(cs_mgr)
 
-    return {
+        latest_plan = env.latest_plan
+        final_plan: Optional[Dict[str, Any]] = (
+            {
+                "explanation": latest_plan.explanation,
+                "plan": [{"step": st.step, "status": st.status} for st in latest_plan.plan],
+            }
+            if latest_plan is not None
+            else None
+        )
+        modified_files = sorted(
+            p for p in handle.branch.overlay if not p.startswith(".interaction/replay_")
+        )
+
+    out: Dict[str, Any] = {
         "trace": trace.path.name,
         "branch_at_turn": turn,
         "git_pin": format_git_pin_summary(eng),
@@ -484,10 +546,21 @@ def run_model_rollout(
         "total_wall_sec": round(time.monotonic() - t_start, 2),
         "num_steps": len(samples_out),
         "coldstart_compactions": n_compactions,
+        "total_output_tokens": sum(s["output_tokens"] for s in samples_out),
         "total_sampled_tokens": sum(s["num_sample_tokens"] for s in samples_out),
+        "final_stop_reason": samples_out[-1]["stop_reason"] if samples_out else "",
+        "final_assistant_text": final_assistant_text,
+        "final_plan": final_plan,
+        "modified_files": modified_files,
         "tool_status_counts": dict(status_counts),
         "samples": samples_out,
     }
+    if cli_save is not None:
+        assert save_path is not None
+        out["save_prefix"] = str(save_prefix(save_path))
+        out["save_public_log"] = str(cli_save.public) if cli_save.public is not None else None
+        out["save_full_log"] = str(cli_save.log)
+    return out
 
 
 # ---------------------------------------------------------------------------

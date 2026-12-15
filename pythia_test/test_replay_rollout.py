@@ -8,8 +8,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pythia.interaction.items import Message, ToolCall
+from pythia.interaction._cli_save import full_log_path, prepare_cli_save, public_log_path, resume_cli_save
+from pythia.interaction.items import Message, Reasoning, ToolCall, TurnSummary
 from pythia.interaction.model import ModelContextWindowError, ModelSample, SampleParams, TokenUsage
+from pythia.interaction.save import load_interaction_save
 from pythia.interaction.replay import (
     AdaptiveFixSampler,
     BranchColdstartManager,
@@ -154,7 +156,13 @@ class ReplayRolloutTests(unittest.TestCase):
                     # Step 1: read patched file (adds post-compaction items so a second compaction is valid)
                     ModelSample(
                         items=(
+                            Reasoning("Verify patched file and update plan.", summary=("Check app.py",)),
                             ToolCall(name="exec_command", call_id="m3", arguments_json=json.dumps({"cmd": "cat app.py"})),
+                            ToolCall(
+                                name="update_plan",
+                                call_id="m4",
+                                arguments_json=json.dumps({"explanation": "Verified patch", "plan": [{"step": "Patch app.py", "status": "completed"}]}),
+                            ),
                         ),
                         stop_reason="tool_use",
                         usage=TokenUsage(input_tokens=80, output_tokens=10, cached_input_tokens=32),
@@ -168,12 +176,13 @@ class ReplayRolloutTests(unittest.TestCase):
                         items=(Message(role="assistant", content="Updated VAL to 42."),),
                         stop_reason="end_turn",
                         usage=TokenUsage(input_tokens=90, output_tokens=8, cached_input_tokens=80),
-                        tokens=TokenRecord(prefix_offset=80, prefix_token_ids=(6,), sample_token_ids=(15, 16, 17)),
+                        tokens=None,
                         elapsed_seconds=0.05,
                     ),
                 ]
             )
 
+            save_prefix_p = ws / "saves" / "replay_sess"
             rec = run_model_rollout(
                 fake,
                 tp,
@@ -181,11 +190,47 @@ class ReplayRolloutTests(unittest.TestCase):
                 branch_at_turn=1,
                 sample_params=SampleParams(token_trace="token_ids"),
                 redact=lambda s: s.replace("TOPSECRET123", "[REDACTED]"),
+                save_path=save_prefix_p,
             )
             self.assertEqual(rec["num_steps"], 3)
-            self.assertEqual(rec["total_sampled_tokens"], 8)  # 3 + 2 + 3
+            self.assertEqual(rec["total_sampled_tokens"], 5)  # 3 + 2 + 0 (last step has tokens=None)
+            self.assertEqual(rec["total_output_tokens"], 38)  # usage.output_tokens: 20 + 10 + 8
+            self.assertEqual(rec["samples"][2]["output_tokens"], 8)
+            self.assertEqual(rec["final_stop_reason"], "end_turn")
+            self.assertEqual(rec["final_assistant_text"], "Updated VAL to 42.")
+            self.assertEqual(
+                rec["final_plan"],
+                {"explanation": "Verified patch", "plan": [{"step": "Patch app.py", "status": "completed"}]},
+            )
+            self.assertIn("app.py", rec["modified_files"])
             self.assertEqual(rec["coldstart_compactions"], 2)  # 1 via icron compact() + 1 via ModelContextWindowError
             self.assertEqual(rec["samples"][0]["cached_tokens"], 64)
+
+            # Verify canonical Pythia CLI save layout: PREFIX.jsonl (public) + PREFIX._private/context.jsonl (full) + TurnSummary + timestamps!
+            pub_p = public_log_path(save_prefix_p)
+            full_p = full_log_path(save_prefix_p)
+            self.assertTrue(pub_p.is_file())
+            self.assertTrue(full_p.is_file())
+            self.assertEqual(rec["save_public_log"], str(pub_p))
+            self.assertEqual(rec["save_full_log"], str(full_p))
+            saved_ctx = load_interaction_save(full_p)
+            self.assertIsInstance(saved_ctx.items[-1], TurnSummary)
+            self.assertIsNotNone(saved_ctx.items[-1].timestamp)
+            self.assertTrue(any(isinstance(it, Reasoning) for it in saved_ctx.items))
+            self.assertTrue(any(isinstance(it, Message) and it.content == "Updated VAL to 42." for it in saved_ctx.items))
+            # Public log redacts Reasoning as {"type": "nil"} and keeps exact 1-to-1 line count with full log!
+            pub_lines = pub_p.read_text(encoding="utf-8").splitlines()
+            full_lines = full_p.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(pub_lines), len(full_lines))
+            self.assertTrue(any(json.loads(ln).get("type") == "nil" for ln in pub_lines))
+            self.assertTrue(any(json.loads(ln).get("content") == "Updated VAL to 42." for ln in pub_lines))
+            # Coldstart summary mirrored next to PREFIX.jsonl, and save is directly resumable via prepare_cli_save/resume_cli_save!
+            self.assertTrue((ws / "saves" / "replay_sess.summary.md").is_file())
+            resumed_ctx, _resumed_writer, resumed_inc = resume_cli_save(prepare_cli_save(save_prefix_p, resume=True))
+            self.assertIsNone(resumed_inc)
+            self.assertEqual(resumed_ctx.items, saved_ctx.items)
+            self.assertIsNone(resumed_ctx.assert_model_ready())
+
             # Verify secret was redacted in initial prompt AND in live tool_result output (`m3`)!
             self.assertNotIn("TOPSECRET123", json.dumps([str(it) for it in fake.seen_contexts[0]]))
             m3_results = [it for it in fake.seen_contexts[-1] if getattr(it, "call_id", None) == "m3" and hasattr(it, "output")]
