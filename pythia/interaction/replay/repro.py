@@ -177,12 +177,35 @@ def infer_trace_clock_epoch(
     git_pins: Optional[Dict[str, GitRepoPin]] = None,
 ) -> int:
     """Infer a plausible UTC epoch anchor right before `branch_at_turn` from trace metadata or git commits."""
+    from .timestamps import infer_trace_timestamps
+
     hi = min(branch_at_turn, len(trace.tool_turns))
     for turn in reversed(trace.tool_turns[:hi]):
-        if turn.timestamp:
-            ep = _parse_ts_str(turn.timestamp)
+        ts = turn.result_timestamp or turn.timestamp
+        if ts:
+            ep = _parse_ts_str(ts)
             if ep is not None:
                 return ep
+
+    try:
+        repo_roots = [pin.abs_root for pin in git_pins.values()] if git_pins else None
+        timeline = infer_trace_timestamps(
+            trace,
+            mode="retrospective",
+            git_repo_roots=repo_roots,
+            use_file_mtime=False,
+        )
+        if hi > 0:
+            prev_turn = trace.tool_turns[hi - 1]
+            rec = timeline.at_line(prev_turn.result_line_no or prev_turn.line_no)
+        else:
+            rec = timeline.at_tool_turn(trace, 0)
+        if rec is not None and rec.t_est is not None:
+            return int(rec.t_est)
+    except Exception:
+        pass
+
+    for turn in reversed(trace.tool_turns[:hi]):
         if turn.name == "exec_command":
             cmd = str(turn.arguments.get("cmd", ""))
             if re.search(r"\bdate\b", cmd) and turn.output.success:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import math
 import re
@@ -18,6 +19,7 @@ from .tokens import TokenRecord
 
 
 _COMPACTION_PROTOCOL_RE = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
+_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 MODEL_TOOL_APIS = frozenset(("gemini-interactions",))
 
 
@@ -78,6 +80,27 @@ def _validate_elapsed_seconds(value: object) -> Optional[float]:
     return elapsed
 
 
+def utc_now_timestamp() -> str:
+    """Current UTC wall-clock timestamp in ISO 8601 with microseconds and ``Z``."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _validate_timestamp(value: object) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError("timestamp must be a string or None")
+    if _TIMESTAMP_RE.fullmatch(value) is None:
+        raise ValueError(
+            "timestamp must be UTC ISO 8601 with microseconds and Z (YYYY-MM-DDTHH:MM:SS.ffffffZ)"
+        )
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError as exc:
+        raise ValueError(f"invalid timestamp {value!r}: {exc}") from None
+    return value
+
+
 def _fresh_prefix_id() -> str:
     # A context's key: older saves have session_ in place of context_.
     return f"context_{uuid.uuid4().hex}"
@@ -89,6 +112,7 @@ class Init:
 
     prefix_id: str = field(default_factory=_fresh_prefix_id)
     model: Optional[str] = None
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.model is not None:
@@ -96,6 +120,7 @@ class Init:
         _require_string(self.prefix_id, "prefix_id", allow_empty=False)
         if "\r" in self.prefix_id or "\n" in self.prefix_id:
             raise ValueError("prefix_id must not contain newlines")
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -182,6 +207,7 @@ class Message:
     role: str
     content: Union[str, Tuple[ContentPart, ...]]
     experimental_citations: Tuple[ExperimentalCitation, ...] = ()
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_string(self.role, "role", allow_empty=False)
@@ -242,6 +268,7 @@ class Message:
                         f"experimental_citations[{index}].end ({citation.end}) "
                         f"exceeds content length ({text_len})"
                     )
+        _validate_timestamp(self.timestamp)
 
 
     @property
@@ -279,9 +306,11 @@ class Instructions:
     """
 
     text: str
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_string(self.text, "text")
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -296,6 +325,7 @@ class Tools:
     """
 
     specs: Tuple[ToolSpec, ...] = ()
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         specs = []
@@ -310,6 +340,7 @@ class Tools:
                 spec.name, spec.description, _copy_schema(spec.parameters),
             ))
         object.__setattr__(self, "specs", tuple(specs))
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -318,6 +349,7 @@ class Reasoning:
     summary: Tuple[str, ...] = ()
     encrypted_content: Optional[str] = field(default=None, repr=False)
     content_signature: Optional[str] = field(default=None, repr=False)
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_string(self.content, "content")
@@ -337,6 +369,7 @@ class Reasoning:
                 "content_signature",
                 allow_empty=False,
             )
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -344,11 +377,13 @@ class ToolCall:
     name: str
     call_id: str
     arguments_json: str
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_string(self.name, "name", allow_empty=False)
         _require_string(self.call_id, "call_id", allow_empty=False)
         _require_string(self.arguments_json, "arguments_json")
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -356,12 +391,14 @@ class ToolResult:
     call_id: str
     output: str
     success: bool = True
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_string(self.call_id, "call_id", allow_empty=False)
         _require_string(self.output, "output")
         if not isinstance(self.success, bool):
             raise TypeError("success must be a bool")
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -379,6 +416,7 @@ class ModelToolCall:
     arguments_json: Optional[str] = None
     api: Optional[str] = None
     payload_json: Optional[str] = field(default=None, repr=False)
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_single_line(self.name, "name")
@@ -397,6 +435,7 @@ class ModelToolCall:
                 "payload_json",
                 _canonical_payload_json(self.payload_json, "payload_json"),
             )
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -409,6 +448,7 @@ class ModelToolResult:
     name: Optional[str] = None
     api: Optional[str] = None
     payload_json: Optional[str] = field(default=None, repr=False)
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_single_line(self.call_id, "call_id")
@@ -430,6 +470,7 @@ class ModelToolResult:
                 "payload_json",
                 _canonical_payload_json(self.payload_json, "payload_json"),
             )
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -437,10 +478,12 @@ class UserToolCall:
     """A user-authorized tool invocation, durable but never provider input."""
 
     call: ToolCall
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.call, ToolCall):
             raise TypeError("call must be ToolCall")
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -448,20 +491,32 @@ class UserToolResult:
     """The safe, log-only outcome of a user tool (not an assistant tool)."""
 
     result: ToolResult
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.result, ToolResult):
             raise TypeError("result must be ToolResult")
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
 class ModelSampleBoundary:
     """Marks the end of one model sample without emitting provider content."""
 
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        _validate_timestamp(self.timestamp)
+
 
 @dataclass(frozen=True)
 class UserInteractionBoundary:
     """Marks the end of one user interaction without emitting provider content."""
+
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -489,6 +544,7 @@ class SampleMetadata:
     request_attempts: int = 1
     recovery: Tuple[str, ...] = ()
     tokens: Optional[TokenRecord] = field(default=None, repr=False)
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.usage, TokenUsage):
@@ -521,6 +577,7 @@ class SampleMetadata:
             _require_string(value, field_name, allow_empty=False)
             if "\r" in value or "\n" in value:
                 raise ValueError(f"{field_name} must not contain newlines")
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -544,6 +601,7 @@ class CompactionMetadata:
     elapsed_seconds: Optional[float] = None
     request_attempts: int = 1
     recovery: Tuple[str, ...] = ()
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.usage, TokenUsage):
@@ -588,6 +646,7 @@ class CompactionMetadata:
             _require_string(value, field_name, allow_empty=False)
             if "\r" in value or "\n" in value:
                 raise ValueError(f"{field_name} must not contain newlines")
+        _validate_timestamp(self.timestamp)
 
 
 def _require_nonnegative_int(value: object, field_name: str) -> int:
@@ -625,6 +684,7 @@ class ModelFailure:
     last_sequence_number: Optional[int] = None
     recovery: Tuple[str, ...] = ()
     elapsed_seconds: Optional[float] = None
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         for field_name in ("category", "message"):
@@ -701,6 +761,7 @@ class ModelFailure:
             "elapsed_seconds",
             _validate_elapsed_seconds(self.elapsed_seconds),
         )
+        _validate_timestamp(self.timestamp)
 
 
 @dataclass(frozen=True)
@@ -732,6 +793,7 @@ class TurnSummary:
     sample_count: int = 0
     compaction_count: int = 0
     elapsed_seconds: Optional[float] = None
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -750,6 +812,7 @@ class TurnSummary:
             "elapsed_seconds",
             _validate_elapsed_seconds(self.elapsed_seconds),
         )
+        _validate_timestamp(self.timestamp)
 
     @property
     def goal_accounting_tokens(self) -> int:
@@ -832,6 +895,7 @@ def summarize_turn_usage(
 class OpaqueCompaction:
     payload: str = field(repr=False)
     protocol: Literal["responses", "messages"] = "responses"
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_string(
@@ -845,6 +909,7 @@ class OpaqueCompaction:
             raise ValueError(
                 "protocol must be 'responses' or 'messages'"
             )
+        _validate_timestamp(self.timestamp)
 
     @classmethod
     def from_responses(cls, encrypted_content: str) -> "OpaqueCompaction":
@@ -865,9 +930,11 @@ class ContextPrefix:
     """
 
     prefix_items: Tuple["InteractionItem", ...]
+    timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "prefix_items", tuple(self.prefix_items))
+        _validate_timestamp(self.timestamp)
 
 
 InteractionItem = Union[
@@ -947,4 +1014,5 @@ __all__ = [
     "UserInteractionBoundary",
     "is_interaction_item",
     "summarize_turn_usage",
+    "utc_now_timestamp",
 ]

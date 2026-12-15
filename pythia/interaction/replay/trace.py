@@ -104,6 +104,7 @@ class ToolTurn:
     arguments: Dict[str, Any]
     output: ParsedToolOutput
     timestamp: Optional[str] = None
+    result_timestamp: Optional[str] = None
     compaction_epoch: int = 0   # increments after each `context_prefix`
 
 
@@ -213,6 +214,9 @@ def parse_interaction_trace(
                     out_str = str(it.get("output", ""))
                     succ = bool(it.get("success", True))
                     turn.result_line_no = line_no
+                    res_ts = it.get("timestamp")
+                    if isinstance(res_ts, str):
+                        turn.result_timestamp = res_ts
                     turn.output = parse_tool_output_envelope(out_str, success=succ)
                     if not detected_cwd and turn.name == "exec_command":
                         cmd = str(turn.arguments.get("cmd", ""))

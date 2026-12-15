@@ -883,7 +883,7 @@ class HeadlessMediaTests(unittest.TestCase):
         self.assertEqual(sent, [expected])
         # Saved as a plain string, exactly like typed text.
         records = [
-            json.loads(line)
+            {k: v for k, v in json.loads(line).items() if k != "timestamp"}
             for line in self.path.read_text(encoding="utf-8").splitlines()
         ]
         self.assertIn(

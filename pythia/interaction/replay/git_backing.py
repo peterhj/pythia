@@ -177,14 +177,31 @@ _READ_SNIPPET_NL_RE = re.compile(r"^\s*nl\s+-ba\s+([^\s|;&><'\"]+)")
 _READ_SNIPPET_SED_RE = re.compile(r"^\s*sed\s+-n\s+['\"][^'\"]+['\"]\s+([^\s|;&><'\"]+)")
 
 
-def _infer_trace_upper_timestamp(trace: ParsedTrace, branch_at_turn: int) -> Optional[str]:
-    """Infer a safe UTC ISO-8601 upper-bound timestamp for `branch_at_turn` (inline ts or trace file mtime)."""
+def _infer_trace_upper_timestamp(
+    trace: ParsedTrace,
+    branch_at_turn: int,
+    *,
+    repo_roots: Optional[Sequence[Path]] = None,
+) -> Optional[str]:
+    """Infer a safe UTC ISO-8601 upper-bound timestamp for `branch_at_turn` (recorded/inferred ts or file mtime)."""
+    from .timestamps import format_epoch_utc, infer_trace_timestamps
+
     for t in reversed(trace.tool_turns[: max(branch_at_turn, 1)]):
-        if t.timestamp:
-            return t.timestamp
-    for t in trace.tool_turns:
-        if t.timestamp:
-            return t.timestamp
+        ts = t.result_timestamp or t.timestamp
+        if ts:
+            return ts
+    try:
+        timeline = infer_trace_timestamps(
+            trace,
+            mode="retrospective",
+            git_repo_roots=repo_roots,
+            use_file_mtime=False,
+        )
+        rec = timeline.at_tool_turn(trace, branch_at_turn)
+        if rec is not None and rec.t_est is not None:
+            return format_epoch_utc(rec.t_est + 2.0)
+    except Exception:
+        pass
     try:
         if trace.path and Path(trace.path).is_file():
             mt = os.path.getmtime(trace.path) + 120.0
@@ -271,6 +288,8 @@ def reverse_engineer_git_pins(
     else:
         repo_list = _discover_trace_referenced_repos(trace, ws, discover_local_git_repos(ws))
     pins: Dict[str, GitRepoPin] = {}
+    all_repo_roots = [abs_r for _, abs_r in repo_list]
+    cached_ts_bound: Optional[Tuple[Optional[str]]] = None
 
     mentioned_blobs: List[str] = []
     for turn in trace.tool_turns:
@@ -386,7 +405,9 @@ def reverse_engineer_git_pins(
             upper_sha = parent_sha
             upper_prov = "parent_of_future_commit"
         else:
-            ts_bound = _infer_trace_upper_timestamp(trace, branch_at_turn)
+            if cached_ts_bound is None:
+                cached_ts_bound = (_infer_trace_upper_timestamp(trace, branch_at_turn, repo_roots=all_repo_roots),)
+            ts_bound = cached_ts_bound[0]
             ts_sha: Optional[str] = None
             if ts_bound:
                 out_ts = _run_git(abs_root, ["rev-list", "-n", "1", f"--before={ts_bound}", "HEAD"])

@@ -98,6 +98,7 @@ from .items import UserInteractionBoundary
 from .items import UserToolCall
 from .items import UserToolResult
 from .items import summarize_turn_usage
+from .items import utc_now_timestamp
 from .local_tools import CommandRuntime
 from .local_tools import PlanState
 from .local_tools import PlanStep
@@ -423,4 +424,5 @@ __all__ = [
     "should_auto_compact",
     "summarize_turn_usage",
     "uses_host_auto_compaction",
+    "utc_now_timestamp",
 ]

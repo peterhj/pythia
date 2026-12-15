@@ -218,7 +218,7 @@ class PublicLogTests(_FilesTestCase):
         context.extend(_HISTORY[4:])
         writer.save(context)
         self.assertEqual(self.path.stat().st_ino, inode)
-        self.assertEqual(self.path.read_bytes(), _public(_HISTORY))
+        self.assertEqual(self.path.read_bytes(), _public(context.items))
         self.assertEqual(writer.take_warnings(), ())
         self.assertFalse(writer.drifted)
 
@@ -231,7 +231,7 @@ class PublicLogTests(_FilesTestCase):
         context.extend(_HISTORY[4:])
         writer.save(context)
         self.assertEqual(self.path.read_bytes(), _public(_HISTORY[:4])
-                         + b'{"note": "added by hand"}\n' + _public(_HISTORY[4:]))
+                         + b'{"note": "added by hand"}\n' + _public(context.items[4:]))
         [note] = writer.take_warnings()
         self.assertIn("s.jsonl was changed outside this session. It is informational, so it "
                       "was kept as it is", note)
@@ -247,7 +247,7 @@ class PublicLogTests(_FilesTestCase):
         self.path.unlink()
         context.extend(_HISTORY[4:])
         writer.save(context)
-        self.assertEqual(self.path.read_bytes(), _public(_HISTORY))
+        self.assertEqual(self.path.read_bytes(), _public(context.items))
         self.assertEqual(writer.take_warnings(),
                          ("Note: s.jsonl was missing; it was written anew from the full log.",))
         self.assertFalse(writer.drifted)
@@ -267,7 +267,7 @@ class PublicLogTests(_FilesTestCase):
         self.assertFalse(self.path.exists())
         context.extend(_HISTORY[5:])
         writer.save(context)
-        self.assertEqual(self.path.read_bytes(), _public(_HISTORY))
+        self.assertEqual(self.path.read_bytes(), _public(context.items))
         self.assertEqual(writer.take_warnings(), ())
 
     def test_a_failed_append_is_dropped_and_written_again(self):
@@ -287,7 +287,7 @@ class PublicLogTests(_FilesTestCase):
         self.assertEqual(len(writer.take_warnings()), 1)
         context.extend(_HISTORY[5:])
         writer.save(context)
-        self.assertEqual(self.path.read_bytes(), _public(_HISTORY))
+        self.assertEqual(self.path.read_bytes(), _public(context.items))
         self.assertEqual(writer.take_warnings(), ())
         self.assertFalse(writer.drifted)
 
@@ -446,7 +446,7 @@ class PublicLogTests(_FilesTestCase):
         context.append(Message("user", "again"))
         writer.save(context)
         self.assertEqual(self.path.read_bytes(),
-                         b"".join(expected) + _encoded((Message("user", "again"),)))
+                         b"".join(expected) + _encoded((context[-1],)))
         fresh = self.root / "new.jsonl"  # a new save's items are all its own
         PublicLogWriter(fresh, reasoning="assistant", thinking=True).save(
             InteractionContext((Init("n"), Reasoning("FIRST"))))
@@ -827,7 +827,7 @@ class MigrationTests(_FilesTestCase):
         context, writer, _ = resume_cli_save(save)
         context.append(Message("user", "more"))
         writer.save(context)
-        self.assertEqual(self.path.read_bytes(), data + _encoded((Message("user", "more"),)))
+        self.assertEqual(self.path.read_bytes(), data + _encoded((context[-1],)))
         log = save.compaction_log()
         self.assertEqual((log.path, log.source, log.private), (self.path, None, None))
 

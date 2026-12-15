@@ -69,9 +69,9 @@ class WriterTests(_SaveTestCase):
             with mock.patch("pythia.interaction.save.os.replace") as replace:
                 writer.save(context.copy())
             replace.assert_not_called()
-            self.assertEqual(follower.read(), _lines(_COMPLETE[2:]))
+            self.assertEqual(follower.read(), _lines(context.items[2:]))
         self.assertEqual(self.path.stat().st_ino, created.st_ino)
-        self.assertEqual(self.path.read_bytes(), _lines(_COMPLETE))
+        self.assertEqual(self.path.read_bytes(), _lines(context.items))
         self.assertEqual(load_interaction_save(self.path).items, _COMPLETE)
 
         # Nothing new: the file is not even opened.
@@ -155,7 +155,7 @@ class WriterTests(_SaveTestCase):
         self.assertEqual(self.path.read_bytes(), legacy)  # resuming is read-only
         context.append(Message("assistant", "hello"))
         writer.save(context)
-        self.assertEqual(self.path.read_bytes(), legacy + _line(Message("assistant", "hello")))
+        self.assertEqual(self.path.read_bytes(), legacy + _line(context[-1]))
         self.assertEqual(self.path.stat().st_ino, inode)
         self.assertEqual(load_interaction_save(self.path).items, context.items)
 
@@ -214,7 +214,7 @@ class IncompleteLineTests(_SaveTestCase):
                     new = () if repair_only else (Message("assistant", "again"), ModelSampleBoundary())
                     context.extend(new)
                     writer.save(context)
-                    self.assertEqual(self.path.read_bytes(), durable + _lines(new))
+                    self.assertEqual(self.path.read_bytes(), durable + _lines(context.items[len(_COMPLETE):]))
                     again = resume_interaction_save(self.path)
                     self.assertIsNone(again.incomplete_line)
                     self.assertEqual(again.context.items, context.items)
@@ -227,7 +227,7 @@ class IncompleteLineTests(_SaveTestCase):
         self.assertEqual(context.items[:-1], _COMPLETE)
         context.append(TurnSummary())
         writer.save(context)
-        self.assertEqual(self.path.read_bytes(), _lines(_COMPLETE) + _TAIL + _line(TurnSummary()))
+        self.assertEqual(self.path.read_bytes(), _lines(_COMPLETE) + _TAIL + _line(context[-1]))
 
     def test_other_corruption_is_an_error_and_never_modifies_the_save(self):
         first, second = _line(_COMPLETE[0]), _line(_COMPLETE[1])

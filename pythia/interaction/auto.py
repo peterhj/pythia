@@ -1155,9 +1155,10 @@ class _Session:
                 context.extend((*recovered, notice))
                 self._checkpoint(index, context)
             else:
-                context = InteractionContext((Init(model=args.model),
-                                              *(() if current is None else (current,)),
-                                              tools_snapshot))
+                context = InteractionContext()
+                context.extend((Init(model=args.model),
+                                *(() if current is None else (current,)),
+                                tools_snapshot))
                 self._checkpoint(index, context)
             if index == 1 and not self.worker_board:
                 self._note_main_tail(context)

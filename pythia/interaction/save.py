@@ -50,6 +50,7 @@ from .items import UserInteractionBoundary
 from .items import UserToolCall
 from .items import UserToolResult
 from .items import _validate_elapsed_seconds
+from .items import _validate_timestamp
 from .tokens import token_record_from_dict
 from .tokens import token_record_to_dict
 from .usage import TokenUsage
@@ -139,12 +140,16 @@ def _citation_to_dict(citation: ExperimentalCitation) -> Dict[str, Any]:
 
 def interaction_item_to_dict(item: InteractionItem) -> Dict[str, Any]:
     """Encode an interaction item as a JSON-compatible dictionary."""
+    return _interaction_item_to_dict(item, include_timestamp=True)
+
+
+def _interaction_item_to_dict(item: InteractionItem, *, include_timestamp: bool) -> Dict[str, Any]:
     encoded: Dict[str, Any] = {"type": _item_type_name(item)}
 
     if isinstance(item, UserToolCall):
-        encoded["call"] = interaction_item_to_dict(item.call)
+        encoded["call"] = _interaction_item_to_dict(item.call, include_timestamp=False)
     elif isinstance(item, UserToolResult):
-        encoded["result"] = interaction_item_to_dict(item.result)
+        encoded["result"] = _interaction_item_to_dict(item.result, include_timestamp=False)
     elif isinstance(item, Instructions):
         encoded.update(text=item.text)
     elif isinstance(item, Tools):
@@ -214,7 +219,7 @@ def interaction_item_to_dict(item: InteractionItem) -> Dict[str, Any]:
         encoded.update(payload=item.payload, protocol=item.protocol)
     elif isinstance(item, ContextPrefix):
         encoded["prefix_items"] = [
-            interaction_item_to_dict(nested)
+            _interaction_item_to_dict(nested, include_timestamp=False)
             for nested in item.prefix_items
         ]
     elif isinstance(item, (SampleMetadata, CompactionMetadata)):
@@ -297,6 +302,10 @@ def interaction_item_to_dict(item: InteractionItem) -> Dict[str, Any]:
         raise SaveError(
             f"cannot encode interaction item type {type(item).__name__}"
         )
+
+    if include_timestamp and item.timestamp is not None:
+        # Last on the line so prefix matchers (_HEAD, _TOOL_CALL) stay unaffected.
+        encoded["timestamp"] = item.timestamp
 
     return encoded
 
@@ -424,6 +433,18 @@ def interaction_item_from_dict(value: Any) -> InteractionItem:
     if not isinstance(item_type, str) or item_type not in _ITEM_TYPE_NAMES:
         raise SaveError(f"unknown interaction item type: {item_type!r}")
 
+    try:
+        timestamp = _validate_timestamp(mapping.get("timestamp"))
+    except (TypeError, ValueError) as exc:
+        raise SaveError(f"{item_type}.timestamp: {exc}") from exc
+
+    decoded = _decode_interaction_item(mapping, item_type)
+    if timestamp is not None:
+        return replace(decoded, timestamp=timestamp)
+    return decoded
+
+
+def _decode_interaction_item(mapping: Mapping[str, Any], item_type: str) -> InteractionItem:
     if item_type == "user_tool_call":
         return UserToolCall(interaction_item_from_dict(mapping.get("call")))
     if item_type == "user_tool_result":

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import List
 from typing import Optional
 from typing import Tuple
@@ -26,6 +28,10 @@ from .items import TurnSummary
 from .items import UserToolCall
 from .items import UserToolResult
 from .items import is_interaction_item
+from .items import utc_now_timestamp
+
+
+_default_clock: Callable[[], str] = utc_now_timestamp
 
 
 class ContextValidationError(ValueError):
@@ -273,10 +279,16 @@ class InteractionContext(Sequence[InteractionItem]):
     serialization of mutations remain the caller's responsibility.
     """
 
-    def __init__(self, items: Iterable[InteractionItem] = ()) -> None:
+    def __init__(
+        self,
+        items: Iterable[InteractionItem] = (),
+        *,
+        clock: Optional[Callable[[], str]] = None,
+    ) -> None:
         initial_items = list(items)
         _validate_log(initial_items)
         self._items = initial_items
+        self._clock = clock
 
     def __iter__(self) -> Iterator[InteractionItem]:
         return iter(self._items)
@@ -340,6 +352,19 @@ class InteractionContext(Sequence[InteractionItem]):
     def pending_user_tool_calls(self) -> Tuple[UserToolCall, ...]:
         return _pending_user_tools(self._items)
 
+    def _stamp_items(self, items: Sequence[InteractionItem]) -> List[InteractionItem]:
+        clock = self._clock if self._clock is not None else _default_clock
+        stamp: Optional[str] = None
+        stamped: List[InteractionItem] = []
+        for item in items:
+            if item.timestamp is None:
+                if stamp is None:
+                    stamp = clock()
+                stamped.append(replace(item, timestamp=stamp))
+            else:
+                stamped.append(item)
+        return stamped
+
     def append(self, item: InteractionItem) -> None:
         self.extend((item,))
 
@@ -347,10 +372,10 @@ class InteractionContext(Sequence[InteractionItem]):
         new_items = list(items)
         candidate = [*self._items, *new_items]
         _validate_log(candidate)
-        self._items.extend(new_items)
+        self._items.extend(self._stamp_items(new_items))
 
     def copy(self) -> "InteractionContext":
-        return InteractionContext(self._items)
+        return InteractionContext(self._items, clock=self._clock)
 
     def __repr__(self) -> str:
         return f"InteractionContext({self._items!r})"

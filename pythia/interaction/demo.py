@@ -285,7 +285,8 @@ def run(
         if instructions_item is not None:
             initial.append(instructions_item)
         initial.append(tools_snapshot)
-        context = InteractionContext(tuple(initial))
+        context = InteractionContext()
+        context.extend(tuple(initial))
         if save_path is not None:
             writer = InteractionSaveWriter(save_path)
 

@@ -4,6 +4,7 @@ Subcommands:
     inspect  Inspect reconstructed BaseVFS and reverse-engineered git pins at a turn.
     echo     Echo recorded trace turns from --turn through the tool interceptor.
     run      Run live multi-turn rollouts against an OpenAI-compatible ChatCompletions endpoint.
+    timestamps  Infer item timestamps (causal or retrospective) or evaluate against recorded timestamps.
 """
 from __future__ import annotations
 
@@ -18,8 +19,10 @@ from typing import List, Optional, Set
 from ..chat_completions import ChatCompletionsModel
 from ..model import SampleParams
 from ..model_catalog import BUILTIN_MODEL_CATALOG
+from .git_backing import discover_local_git_repos
 from .interceptor import PartialObservationReplay
 from .rollout import TraceEchoSampler, parse_trace_spec, run_branch_rollout, run_model_rollout
+from .timestamps import evaluate_timestamp_inference, format_epoch_utc, infer_trace_timestamps
 from .trace import parse_interaction_trace
 
 
@@ -44,6 +47,16 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         f"Branch turn: {replay.branch_at_turn} | ExecPolicy: {replay.exec_policy} | "
         f"Repro: {replay.repro.requested_level} (bwrap={replay.repro.use_bwrap}) | Active prompt items: {len(ctx)}"
     )
+    repo_roots = [pin.abs_root for pin in replay.git_pins.values()] if replay.git_pins else None
+    timeline = infer_trace_timestamps(trace, mode="retrospective", git_repo_roots=repo_roots)
+    inferred_at = timeline.at_tool_turn(trace, replay.branch_at_turn)
+    if inferred_at is not None and inferred_at.t_est is not None:
+        lo_s = format_epoch_utc(inferred_at.t_lo) if inferred_at.t_lo is not None else "?"
+        hi_s = format_epoch_utc(inferred_at.t_hi) if inferred_at.t_hi is not None else "?"
+        print(
+            f"Inferred time @ turn {replay.branch_at_turn}: {inferred_at.iso_est} "
+            f"(prov={inferred_at.provenance}, bounds=[{lo_s}, {hi_s}], anchors={len(timeline.anchors)})"
+        )
     print("BaseVFS stats:", json.dumps(replay.base_vfs.stats, indent=2))
     non_fallback = [
         (r, p) for r, p in replay.git_pins.items()
@@ -178,6 +191,45 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_timestamps(args: argparse.Namespace) -> int:
+    trace = parse_interaction_trace(args.trace, default_cwd=args.workspace)
+    repo_roots = None if args.no_git else [abs_r for _, abs_r in discover_local_git_repos(args.workspace)]
+    if args.eval:
+        seed_lines = [int(x) for x in args.seed_lines.split(",") if x.strip()] if args.seed_lines else None
+        report = evaluate_timestamp_inference(
+            trace,
+            mode=args.mode,
+            git_repo_roots=repo_roots,
+            use_file_mtime=args.use_mtime,
+            seed_anchor_lines=seed_lines,
+        )
+        print(json.dumps(report.summary_dict(), indent=2))
+        return 0
+
+    cutoff = None
+    if args.turn is not None and 0 <= args.turn < len(trace.tool_turns):
+        cutoff = trace.tool_turns[args.turn].line_no if args.mode == "causal" else None
+    timeline = infer_trace_timestamps(
+        trace,
+        mode=args.mode,
+        cutoff_line=cutoff,
+        git_repo_roots=repo_roots,
+        use_recorded=not args.mask_recorded,
+        use_file_mtime=args.use_mtime,
+    )
+    print(f"Trace: {trace.path} ({trace.total_lines} lines, mode={timeline.mode})")
+    print("Stats:", json.dumps(timeline.stats, indent=2))
+    if timeline.anomalies:
+        print("Anomalies:")
+        for a in timeline.anomalies:
+            print(" ", a)
+    if args.turn is not None:
+        rec = timeline.at_tool_turn(trace, args.turn)
+        if rec is not None:
+            print(f"Turn {args.turn} (line {rec.line_no}): est={rec.iso_est} prov={rec.provenance} width={rec.interval_width}")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(description="Pythia Partial Observation Replay CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -226,6 +278,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_run.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
     p_run.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
     p_run.set_defaults(func=cmd_run)
+
+    p_ts = sub.add_parser("timestamps", help="Infer timestamps for a trace or evaluate against recorded timestamps")
+    p_ts.add_argument("trace", help="Path to interaction JSONL trace")
+    p_ts.add_argument("--workspace", default=str(Path.cwd()))
+    p_ts.add_argument("--mode", choices=("retrospective", "causal"), default="retrospective")
+    p_ts.add_argument("--turn", type=int, default=None)
+    p_ts.add_argument("--eval", action="store_true", help="Mask recorded timestamps and print bias report JSON")
+    p_ts.add_argument("--mask-recorded", action="store_true", help="Ignore recorded item timestamps during inference")
+    p_ts.add_argument("--use-mtime", action="store_true", help="Allow trace file mtime as retrospective upper bound")
+    p_ts.add_argument("--seed-lines", default="", help="Comma-separated 1-based line numbers to seed as reference anchors in --eval")
+    p_ts.add_argument("--no-git", action="store_true")
+    p_ts.set_defaults(func=cmd_timestamps)
 
     args = p.parse_args(argv)
     return int(args.func(args))

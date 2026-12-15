@@ -1636,10 +1636,12 @@ class CompactionLog:
 
 
 def _save_encoding(item: InteractionItem) -> str:
-    """An item as its save line encodes it, with sorted keys."""
+    """An item as its save line encodes it, with sorted keys (ignoring timestamp)."""
     from .save import interaction_item_to_dict
 
-    return json.dumps(interaction_item_to_dict(item), sort_keys=True, ensure_ascii=False)
+    encoded = interaction_item_to_dict(item)
+    encoded.pop("timestamp", None)
+    return json.dumps(encoded, sort_keys=True, ensure_ascii=False)
 
 
 @dataclass(frozen=True)

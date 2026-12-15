@@ -3614,7 +3614,8 @@ async def _drive_interaction_body(
         if args.instructions is not None:
             initial.append(Instructions(args.instructions))
         initial.append(tools_snapshot)
-        context = InteractionContext(initial)
+        context = InteractionContext()
+        context.extend(initial)
     state.context_revision = functools.partial(len, context)
     if state.outbox is not None:
         # The outbox counts what the next request would carry, for its cap.
