@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from pythia.interaction._cli_save import full_log_path, prepare_cli_save, public_log_path, resume_cli_save
-from pythia.interaction.items import Message, Reasoning, ToolCall, TurnSummary
+from pythia.interaction.items import Instructions, Message, Reasoning, ToolCall, TurnSummary
 from pythia.interaction.model import ModelContextWindowError, ModelSample, SampleParams, TokenUsage
 from pythia.interaction.save import load_interaction_save
 from pythia.interaction.replay import (
@@ -342,6 +342,8 @@ class ReplayRolloutTests(unittest.TestCase):
             )
             self.assertEqual(rec["coldstart_compactions"], 1)
             self.assertEqual(model.seen_tool_names, [["icron"], ["icron"]])
+            saved_full = load_interaction_save(full_log_path(save_prefix_p))
+            self.assertFalse(any(isinstance(it, Instructions) for it in saved_full.items))
             self.assertEqual(len(model.seen_pointers), 1)
             self.assertEqual(rec["final_assistant_text"], "alpha + beta = 579.")
             self.assertEqual(rec["tool_status_counts"], {"ok": 1})
@@ -351,6 +353,41 @@ class ReplayRolloutTests(unittest.TestCase):
             self.assertIn("Covers lines 1", summary_txt)
             self.assertIn("Sum alpha and beta from data.txt.", summary_txt)
             self.assertFalse((ws / ".interaction").exists())
+
+    def test_build_replay_context_follows_cli_instructions_flow(self) -> None:
+        from pythia.interaction.replay import build_replay_context, canonical_replay_tool_specs
+
+        specs = canonical_replay_tool_specs(".", toolset="icron")
+        # Trace without Instructions -> no Instructions injected by default.
+        ctx_none = build_replay_context(
+            [{"type": "message", "role": "user", "content": "hi"}],
+            model_name="m",
+            tool_specs=specs,
+        )
+        assert ctx_none is not None
+        self.assertFalse(any(isinstance(it, Instructions) for it in ctx_none.items))
+
+        # Trace with recorded Instructions -> preserved when caller omits instructions.
+        ctx_recorded = build_replay_context(
+            [
+                {"type": "instructions", "text": "From trace."},
+                {"type": "message", "role": "user", "content": "hi"},
+            ],
+            model_name="m",
+            tool_specs=specs,
+        )
+        assert ctx_recorded is not None
+        self.assertEqual([it.text for it in ctx_recorded.items if isinstance(it, Instructions)], ["From trace."])
+
+        # Explicit caller instructions override recorded ones.
+        ctx_override = build_replay_context(
+            [{"type": "instructions", "text": "From trace."}, {"type": "message", "role": "user", "content": "hi"}],
+            model_name="m",
+            tool_specs=specs,
+            instructions="Explicit override.",
+        )
+        assert ctx_override is not None
+        self.assertEqual([it.text for it in ctx_override.items if isinstance(it, Instructions)], ["Explicit override."])
 
 
 if __name__ == "__main__":

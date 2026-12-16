@@ -37,6 +37,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         workspace_root=args.workspace,
         exec_policy=args.exec_policy,
         repro=args.repro,
+        allow_network=args.allow_network,
         enable_git_backing=not args.no_git,
         enable_time_travel_bwd=not args.no_time_travel,
     )
@@ -85,6 +86,7 @@ def cmd_echo(args: argparse.Namespace) -> int:
         workspace_root=args.workspace,
         exec_policy=args.exec_policy,
         repro=args.repro,
+        allow_network=args.allow_network,
         enable_git_backing=not args.no_git,
         enable_time_travel_bwd=not args.no_time_travel,
         allow_sandbox_exec=not args.no_sandbox,
@@ -196,6 +198,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     sample_params=params,
                     exec_policy=args.exec_policy,
                     repro=args.repro,
+                    allow_network=args.allow_network,
+                    instructions=args.instructions,
                     toolset=args.toolset,
                     auto_compaction_context_tokens=args.auto_compaction_context_tokens,
                     max_steps=args.max_steps,
@@ -278,6 +282,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ins.add_argument("--workspace", default=str(Path.cwd()), help="Workspace root directory")
     p_ins.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
     p_ins.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_ins.add_argument("--allow-network", action="store_true", help="Allow network/DNS access in bwrap sandboxes (disables --unshare-net)")
     p_ins.add_argument("--no-git", action="store_true")
     p_ins.add_argument("--no-time-travel", action="store_true")
     p_ins.add_argument("--all-repos", action="store_true")
@@ -291,6 +296,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_echo.add_argument("--workspace", default=str(Path.cwd()))
     p_echo.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
     p_echo.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_echo.add_argument("--allow-network", action="store_true", help="Allow network/DNS access in bwrap sandboxes (disables --unshare-net)")
     p_echo.add_argument("--policy", choices=("optimistic", "pessimistic", "prefix"), default=None)
     p_echo.add_argument("--non-stop", action="store_true")
     p_echo.add_argument("--no-git", action="store_true")
@@ -316,6 +322,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_run.add_argument("--request-timeout", type=float, default=1800.0)
     p_run.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
     p_run.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_run.add_argument("--allow-network", action="store_true", help="Allow network/DNS access in bwrap sandboxes (disables --unshare-net)")
+    p_run.add_argument("--instructions", default=None, help="Optional system instructions (omitted by default, matching CLI)")
     p_run.add_argument("--toolset", default=None, type=toolset_argument, metavar="{" + ",".join(TOOLSET_NAMES) + "}")
     p_run.add_argument("--auto-compaction-context-tokens", type=int, default=None)
     p_run.add_argument("--max-steps", type=int, default=None)

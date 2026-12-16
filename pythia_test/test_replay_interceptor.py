@@ -333,6 +333,230 @@ class ReplayInterceptorTests(unittest.TestCase):
                 self.assertTrue(res2.items[0].success, res2.items[0].output)
                 self.assertIn("VALUE = 7:SAVED_BY_ICRON", res2.items[0].output)
 
+    def test_symlinks_fair_share_hydration_and_allow_network(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            # Real directory + file + host file symlink + host dir symlink.
+            (ws / "real_dir").mkdir()
+            (ws / "real_dir" / "mod.py").write_text("X = 99\n", encoding="utf-8")
+            (ws / "hello.py").write_text("GREET = 'ok'\n", encoding="utf-8")
+            (ws / "link_hello.py").symlink_to("hello.py")
+            (ws / "link_dir").symlink_to("real_dir")
+            # Large sibling directory that previously starved later dirs in alphabetical order.
+            (ws / "aaa_big").mkdir()
+            for idx in range(550):
+                (ws / "aaa_big" / f"f{idx:04d}.txt").write_text("pad\n", encoding="utf-8")
+            (ws / "zzz_exp").mkdir()
+            (ws / "zzz_exp" / "note.txt").write_text("EXP_FOUND\n", encoding="utf-8")
+
+            tp = ws / "trace.jsonl"
+            _write_trace(
+                tp,
+                [
+                    {"type": "init", "prefix_id": "ctx_sym", "model": "test"},
+                    {"type": "message", "role": "user", "content": "Inspect symlinks"},
+                    {"type": "tool_call", "name": "exec_command", "call_id": "c1", "arguments_json": json.dumps({"cmd": "cat hello.py"})},
+                    {"type": "tool_result", "call_id": "c1", "output": format_exec_envelope("GREET = 'ok'\n"), "success": True},
+                ],
+            )
+            trace = parse_interaction_trace(tp, default_cwd=str(ws))
+            has_bwrap = probe_bwrap_capabilities()[0]
+            repro_level = "ambient_sandbox" if has_bwrap else "ambient"
+
+            # 1. Network isolated by default in ambient_sandbox, opt-in via allow_network=True.
+            rep_default = PartialObservationReplay(
+                trace, 1, workspace_root=ws, exec_policy="optimistic", repro=repro_level, enable_git_backing=False,
+            )
+            if has_bwrap:
+                self.assertTrue(rep_default.repro.isolate_network)
+            b_def = rep_default.fork_branch("net_default")
+            self.assertFalse(b_def.interceptor._can_sandbox_exec("curl https://example.com"))
+
+            rep_net = PartialObservationReplay(
+                trace, 1, workspace_root=ws, exec_policy="optimistic", repro=repro_level,
+                allow_network=True, enable_git_backing=False,
+            )
+            self.assertFalse(rep_net.repro.isolate_network)
+            b_net = rep_net.fork_branch("net_allowed")
+            self.assertTrue(b_net.interceptor._can_sandbox_exec("curl https://example.com"))
+            self.assertTrue(b_net.fork("net_child").interceptor.allow_network)
+
+            # 2. VFS builtins follow host symlinks cleanly.
+            b = rep_default.fork_branch("sym_test")
+            self.assertEqual(b.branch.read_symlink("link_hello.py"), "hello.py")
+            self.assertEqual(b.branch.read_symlink("link_dir"), "real_dir")
+            r_cat = b.step("exec_command", {"cmd": "cat link_hello.py"})
+            self.assertEqual(r_cat.status, ExecutionStatus.OK)
+            self.assertIn("GREET = 'ok'", r_cat.output)
+            r_cat_dir = b.step("exec_command", {"cmd": "cat link_dir/mod.py"})
+            self.assertEqual(r_cat_dir.status, ExecutionStatus.OK)
+            self.assertIn("X = 99", r_cat_dir.output)
+            r_ls = b.step("exec_command", {"cmd": "ls link_dir"})
+            self.assertEqual(r_ls.status, ExecutionStatus.OK)
+            self.assertIn("mod.py", r_ls.output)
+
+            # 3. Sandbox preserves host symlinks, hydrates sibling dirs fairly, and persists new/deleted symlinks.
+            r_check = b.step(
+                "icron",
+                {
+                    "code": (
+                        "import os, pathlib\n"
+                        "assert os.path.islink('link_hello.py') and os.readlink('link_hello.py') == 'hello.py'\n"
+                        "assert os.path.islink('link_dir') and os.readlink('link_dir') == 'real_dir'\n"
+                        "print('MOD:', pathlib.Path('link_dir/mod.py').read_text().strip())\n"
+                        "print('AAA:', len(os.listdir('aaa_big')))\n"
+                        "print('ZZZ:', pathlib.Path('zzz_exp/note.txt').read_text().strip())\n"
+                        "os.symlink('hello.py', 'created_link.py')\n"
+                    )
+                },
+            )
+            self.assertEqual(r_check.status, ExecutionStatus.OK, r_check.output)
+            self.assertIn("MOD: X = 99", r_check.output)
+            self.assertIn("AAA: 550", r_check.output)
+            self.assertIn("ZZZ: EXP_FOUND", r_check.output)
+            self.assertFalse((ws / "created_link.py").exists())
+            self.assertEqual(b.branch.read_symlink("created_link.py"), "hello.py")
+
+            # New symlink persists across turns, forks, and VFS reads, and can be deleted cleanly.
+            child = b.fork("sym_child")
+            r_read_new = child.step(
+                "icron",
+                {
+                    "code": (
+                        "import os, pathlib\n"
+                        "assert os.path.islink('created_link.py') and os.readlink('created_link.py') == 'hello.py'\n"
+                        "print('CREATED:', pathlib.Path('created_link.py').read_text().strip())\n"
+                        "os.unlink('created_link.py')\n"
+                    )
+                },
+            )
+            self.assertEqual(r_read_new.status, ExecutionStatus.OK, r_read_new.output)
+            self.assertIn("CREATED: GREET = 'ok'", r_read_new.output)
+            self.assertEqual(child.branch.overlay["created_link.py"].kind, "deleted")
+            self.assertEqual(b.branch.read_symlink("created_link.py"), "hello.py")
+
+            # 4. Symlinked git repo hydrates its pinned target repo too.
+            repo = ws / "pinned_repo"
+            repo.mkdir()
+            _git(repo, "init", "-q")
+            _git(repo, "config", "user.email", "t@local")
+            _git(repo, "config", "user.name", "Test")
+            (repo / "lib.py").write_text("REV = 1\n", encoding="utf-8")
+            _git(repo, "add", "lib.py")
+            _git(repo, "commit", "-q", "-m", "init")
+            (ws / "repo_alias").symlink_to("pinned_repo")
+            rep_git = PartialObservationReplay(
+                trace, 1, workspace_root=ws, exec_policy="optimistic", repro=repro_level, enable_git_backing=True,
+            )
+            b_git = rep_git.fork_branch("sym_git")
+            r_git = b_git.step(
+                "icron",
+                {"code": "import os, pathlib; print(os.path.islink('repo_alias'), os.readlink('repo_alias'), pathlib.Path('repo_alias/lib.py').read_text().strip())"},
+            )
+            self.assertEqual(r_git.status, ExecutionStatus.OK, r_git.output)
+            self.assertIn("True pinned_repo REV = 1", r_git.output)
+
+    def test_no_silent_caps_large_files_binary_writes_and_icron_defs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            # 1. >4MB host file (for sandbox ro-bind/copy) and >8MB text file (for VFS host fallback).
+            big_5mb = ("0123456789abcdef\n" * 300_000)  # ~5.1 MB
+            (ws / "big_5mb.txt").write_text(big_5mb, encoding="utf-8")
+            big_9mb = ("abcdefghij0123456789\n" * 450_000)  # ~9.45 MB
+            (ws / "big_9mb.txt").write_text(big_9mb, encoding="utf-8")
+            (ws / "top_visible.md").write_text("TOP\n", encoding="utf-8")
+
+            tp = ws / "trace.jsonl"
+            _write_trace(
+                tp,
+                [
+                    {"type": "init", "prefix_id": "ctx_nocap", "model": "test"},
+                    {"type": "message", "role": "user", "content": "Check large files and binary writes"},
+                    {"type": "tool_call", "name": "exec_command", "call_id": "c1", "arguments_json": json.dumps({"cmd": "cat top_visible.md"})},
+                    {"type": "tool_result", "call_id": "c1", "output": format_exec_envelope("TOP\n"), "success": True},
+                ],
+            )
+            trace = parse_interaction_trace(tp, default_cwd=str(ws))
+            has_bwrap = probe_bwrap_capabilities()[0]
+            repro_level = "ambient_sandbox" if has_bwrap else "ambient"
+            rep = PartialObservationReplay(
+                trace, 1, workspace_root=ws, exec_policy="optimistic", repro=repro_level, enable_git_backing=False,
+            )
+            b = rep.fork_branch("nocap")
+
+            # VFS builtin reads >8MB text file without silently failing.
+            r_wc = b.step("exec_command", {"cmd": "wc -l big_9mb.txt"})
+            self.assertEqual(r_wc.status, ExecutionStatus.OK, r_wc.output)
+            self.assertIn("450000", r_wc.output)
+
+            # Sandbox hydrates >4MB file (via O(1) ro-bind under bwrap) and exposes top-level entries on listdir('.').
+            r_big = b.step(
+                "icron",
+                {
+                    "code": (
+                        "import os, pathlib\n"
+                        "entries = os.listdir('.')\n"
+                        "assert 'top_visible.md' in entries and 'big_5mb.txt' in entries\n"
+                        "sz = pathlib.Path('big_5mb.txt').stat().st_size\n"
+                        "print('BIG5_SZ:', sz)\n"
+                    )
+                },
+            )
+            self.assertEqual(r_big.status, ExecutionStatus.OK, r_big.output)
+            self.assertIn(f"BIG5_SZ: {len(big_5mb)}", r_big.output)
+            self.assertNotIn("big_5mb.txt", b.branch.overlay)
+
+            # Binary file writes persist in CoWBranch overlay across turns & forks, without touching host disk.
+            r_bin1 = b.step(
+                "icron",
+                {
+                    "code": (
+                        "import pathlib\n"
+                        "blob = b'\\x89PNG\\r\\n\\x1a\\n\\x00\\xff\\xfeBINARY'\n"
+                        "pathlib.Path('artifact.bin').write_bytes(blob)\n"
+                        "pathlib.Path('/tmp/tmp_blob.bin').write_bytes(blob)\n"
+                    )
+                },
+            )
+            self.assertEqual(r_bin1.status, ExecutionStatus.OK, r_bin1.output)
+            self.assertFalse((ws / "artifact.bin").exists())
+            self.assertEqual(b.branch.overlay["artifact.bin"].kind, "binary")
+            self.assertEqual(b.branch.overlay["/tmp/tmp_blob.bin"].kind, "binary")
+
+            child = b.fork("nocap_child")
+            r_bin2 = child.step(
+                "icron",
+                {
+                    "code": (
+                        "import pathlib\n"
+                        "b1 = pathlib.Path('artifact.bin').read_bytes()\n"
+                        "b2 = pathlib.Path('/tmp/tmp_blob.bin').read_bytes()\n"
+                        "assert b1 == b2 and b1.endswith(b'BINARY')\n"
+                        "print('BIN_OK:', len(b1))\n"
+                    )
+                },
+            )
+            self.assertEqual(r_bin2.status, ExecutionStatus.OK, r_bin2.output)
+            self.assertIn("BIN_OK: 17", r_bin2.output)
+
+            # icron persists >4MB variables and user-defined functions/classes across calls.
+            r_def1 = child.step(
+                "icron",
+                {
+                    "code": (
+                        "big_var = 'Z' * (5 * 1024 * 1024)\n"
+                        "class Box:\n"
+                        "    def __init__(self, v): self.v = v\n"
+                        "def summarize_big(s):\n"
+                        "    return Box(len(s)).v\n"
+                    )
+                },
+            )
+            self.assertEqual(r_def1.status, ExecutionStatus.OK, r_def1.output)
+            r_def2 = child.step("icron", {"code": "summarize_big(big_var)"})
+            self.assertEqual(r_def2.status, ExecutionStatus.OK, r_def2.output)
+            self.assertIn(str(5 * 1024 * 1024), r_def2.output)
+
 
 if __name__ == "__main__":
     unittest.main()

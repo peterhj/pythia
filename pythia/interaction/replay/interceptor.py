@@ -9,7 +9,7 @@ Intercepts Pythia agent tool calls (`exec_command`, `apply_patch`, `update_plan`
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import difflib
 from enum import Enum
 import fnmatch
@@ -89,16 +89,18 @@ _ICRON_SANDBOX_RUNNER = (
     "        return ()\n"
     "    def now(self):\n"
     "        return datetime.datetime.now(datetime.timezone.utc).astimezone()\n"
-    "_RESERVED = {'__builtins__', '__name__', '__pythia_icron_last__', 'icron', 'text'}\n"
+    "_RESERVED = {'__builtins__', '__name__', '__pythia_icron_last__', '__pythia_defs__', 'icron', 'text'}\n"
     "ns = {\n"
     "    '__name__': '__main__',\n"
     "    'asyncio': asyncio,\n"
     "    'print': print,\n"
     "    'icron': _ReplayIcron(given_text),\n"
     "}\n"
+    "_saved_defs = {}\n"
     "if state_b64:\n"
     "    try:\n"
     "        saved = pickle.loads(base64.b64decode(state_b64))\n"
+    "        _saved_defs = dict(saved.pop('__pythia_defs__', {}))\n"
     "        for k, entry in saved.items():\n"
     "            kind = entry[0]\n"
     "            try:\n"
@@ -113,6 +115,11 @@ _ICRON_SANDBOX_RUNNER = (
     "                    ns[k] = pickle.loads(entry[1])\n"
     "            except Exception:\n"
     "                pass\n"
+    "        for _dname, _dsrc in _saved_defs.items():\n"
+    "            try:\n"
+    "                exec(compile(_dsrc, '<icron exec>', 'exec'), ns, ns)\n"
+    "            except Exception:\n"
+    "                pass\n"
     "    except Exception:\n"
     "        pass\n"
     "if given_text is not None:\n"
@@ -121,6 +128,11 @@ _ICRON_SANDBOX_RUNNER = (
     "has_expr = False\n"
     "try:\n"
     "    tree = ast.parse(source, '<icron exec>', 'exec')\n"
+    "    for _node in tree.body:\n"
+    "        if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):\n"
+    "            _seg = ast.get_source_segment(source, _node)\n"
+    "            if _seg:\n"
+    "                _saved_defs[_node.name] = _seg\n"
     "    has_expr = bool(tree.body) and isinstance(tree.body[-1], ast.Expr)\n"
     "    if has_expr:\n"
     "        tree.body[-1] = ast.Assign(\n"
@@ -155,7 +167,6 @@ _ICRON_SANDBOX_RUNNER = (
     "    sys.stderr.flush()\n"
     "    if sentinel:\n"
     "        out_state = {}\n"
-    "        total_bytes = 0\n"
     "        for k, v in ns.items():\n"
     "            if k in _RESERVED or (k.startswith('__') and k.endswith('__')):\n"
     "                continue\n"
@@ -167,13 +178,16 @@ _ICRON_SANDBOX_RUNNER = (
     "            if isinstance(mod, str) and mod != '__main__' and isinstance(qual, str) and '<locals>' not in qual:\n"
     "                out_state[k] = ('attr', mod, qual)\n"
     "                continue\n"
+    "            if k in _saved_defs and mod == '__main__':\n"
+    "                continue\n"
     "            try:\n"
     "                raw = pickle.dumps(v)\n"
     "            except Exception:\n"
     "                continue\n"
-    "            if len(raw) <= 2097152 and total_bytes + len(raw) <= 4194304:\n"
-    "                out_state[k] = ('pickle', raw)\n"
-    "                total_bytes += len(raw)\n"
+    "            out_state[k] = ('pickle', raw)\n"
+    "        live_defs = {k: src for k, src in _saved_defs.items() if k in ns}\n"
+    "        if live_defs:\n"
+    "            out_state['__pythia_defs__'] = live_defs\n"
     "        try:\n"
     "            blob = base64.b64encode(pickle.dumps(out_state)).decode('ascii')\n"
     "            sys.stdout.write(f'\\n{sentinel}:{blob}\\n')\n"
@@ -210,6 +224,7 @@ class PartialObservationInterceptor:
         repro: Optional[ResolvedRepro] = None,
         allow_sandbox_exec: bool = True,
         broad_sandbox_exec: Optional[bool] = None,
+        allow_network: bool = False,
         allow_fuzzy_cache: Optional[bool] = None,
         sandbox_timeout_sec: float = 60.0,
         fault_synthesizer: Optional[Callable[[MissingFileFault, CoWBranch], Optional[List[str]]]] = None,
@@ -222,6 +237,7 @@ class PartialObservationInterceptor:
         self.repro: ResolvedRepro = repro if repro is not None else resolve_repro_config("ambient")
         self.allow_sandbox_exec = allow_sandbox_exec
         self.broad_sandbox_exec = (exec_policy == "optimistic") if broad_sandbox_exec is None else broad_sandbox_exec
+        self.allow_network = bool(allow_network)
         self.allow_fuzzy_cache = (exec_policy == "optimistic") if allow_fuzzy_cache is None else allow_fuzzy_cache
         self.sandbox_timeout_sec = sandbox_timeout_sec
         self.fault_synthesizer = fault_synthesizer
@@ -1042,8 +1058,8 @@ class PartialObservationInterceptor:
             out_chunks: List[str] = []
             err_chunks: List[str] = []
             for t in targets:
-                np = self.branch.norm(t)
-                st = self.branch.get_file_state(np) if np else None
+                resolved = self.branch.resolve_symlink(t) if t else ""
+                st = self.branch.get_file_state(resolved) if resolved else None
                 if st is not None and st.kind != "deleted":
                     out_chunks.append(t + "\n")
                 elif d_flag:
@@ -1142,12 +1158,24 @@ class PartialObservationInterceptor:
 
         if cmd in ("test", "["):
             expr = args[:-1] if (cmd == "[" and args and args[-1] == "]") else args
-            if len(expr) == 2 and expr[0] in ("-f", "-e", "-s"):
+            if len(expr) == 2 and expr[0] in ("-L", "-h"):
                 np = self.branch.norm(expr[1])
+                ok = self.branch.read_symlink(np) is not None
+                return "", (0 if ok else 1), "vfs_builtin", [np]
+            if len(expr) == 2 and expr[0] in ("-f", "-e", "-s"):
+                np = self.branch.resolve_symlink(expr[1])
                 st = self.branch.get_file_state(np)
-                ok = st is not None and st.kind != "deleted"
+                ok = st is not None and st.kind not in ("deleted", "symlink")
                 if ok and expr[0] == "-s" and st.kind == "complete":
                     ok = len(st.lines) > 0
+                elif ok and expr[0] == "-s" and st.kind == "binary":
+                    ok = len(st.raw_bytes or b"") > 0
+                if not ok and expr[0] == "-e":
+                    try:
+                        self.branch.list_dir(np)
+                        ok = True
+                    except MissingFileFault:
+                        pass
                 return "", (0 if ok else 1), "vfs_builtin", [np]
             if len(expr) == 2 and expr[0] == "-d":
                 try:
@@ -1480,7 +1508,7 @@ class PartialObservationInterceptor:
         if not self.repro.ro_host_bind and has_unsafe_host_mutation(cmd, workspace_root=self.branch.base.workspace_root):
             return False
         if self.broad_sandbox_exec:
-            return not EXTERNAL_NET_RE.search(cmd)
+            return True if self.allow_network else (not EXTERNAL_NET_RE.search(cmd))
         for raw_ln in cmd.strip().splitlines():
             ln = raw_ln.strip()
             if not ln or ln.startswith("#"):
@@ -1568,6 +1596,7 @@ class ReplayBranchHandle:
             repro=self.interceptor.repro,
             allow_sandbox_exec=self.interceptor.allow_sandbox_exec,
             broad_sandbox_exec=self.interceptor.broad_sandbox_exec,
+            allow_network=self.interceptor.allow_network,
             allow_fuzzy_cache=self.interceptor.allow_fuzzy_cache,
             sandbox_timeout_sec=self.interceptor.sandbox_timeout_sec,
             fault_synthesizer=self.interceptor.fault_synthesizer,
@@ -1601,6 +1630,7 @@ class PartialObservationReplay:
         enable_partial_completion: Optional[bool] = None,
         allow_sandbox_exec: bool = True,
         broad_sandbox_exec: Optional[bool] = None,
+        allow_network: bool = False,
         allow_fuzzy_cache: Optional[bool] = None,
         sandbox_timeout_sec: float = 60.0,
         fault_synthesizer: Optional[Callable[[MissingFileFault, CoWBranch], Optional[List[str]]]] = None,
@@ -1620,6 +1650,7 @@ class PartialObservationReplay:
         self.broad_sandbox_exec = (
             (exec_policy == "optimistic") if broad_sandbox_exec is None else broad_sandbox_exec
         )
+        self.allow_network = bool(allow_network)
         self.allow_fuzzy_cache = (
             (exec_policy == "optimistic") if allow_fuzzy_cache is None else allow_fuzzy_cache
         )
@@ -1633,8 +1664,14 @@ class PartialObservationReplay:
             self.git_pins = reverse_engineer_git_pins(self.trace, self.branch_at_turn, self.workspace_root)
             self.git_backing = GitBacking(self.workspace_root, self.git_pins)
 
+        eff_repro: Union[ReproLevel, ReproConfig] = repro
+        if self.allow_network:
+            if isinstance(repro, str):
+                eff_repro = ReproConfig(level=repro, isolate_network=False)
+            elif repro.isolate_network is None:
+                eff_repro = replace(repro, isolate_network=False)
         self.repro: ResolvedRepro = resolve_repro_config(
-            repro,
+            eff_repro,
             trace=self.trace,
             branch_at_turn=self.branch_at_turn,
             git_pins=self.git_pins,
@@ -1668,6 +1705,7 @@ class PartialObservationReplay:
             repro=self.repro,
             allow_sandbox_exec=self.allow_sandbox_exec,
             broad_sandbox_exec=self.broad_sandbox_exec,
+            allow_network=self.allow_network,
             allow_fuzzy_cache=self.allow_fuzzy_cache,
             sandbox_timeout_sec=self.sandbox_timeout_sec,
             fault_synthesizer=self.fault_synthesizer,

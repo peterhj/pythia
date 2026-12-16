@@ -37,11 +37,13 @@ class MissingFileFault(Exception):
 
 @dataclass
 class FileState:
-    kind: Literal["complete", "partial", "deleted"]
+    kind: Literal["complete", "partial", "deleted", "symlink", "binary"]
     lines: List[str] = field(default_factory=list)          # used when kind == "complete"
     line_map: Dict[int, str] = field(default_factory=dict)  # 1-based line -> text when kind == "partial"
     provenance: str = "trace_fwd"                           # "trace_fwd" | "time_travel_bwd" | "git" | "host_disk_ro" | "branch_cow"
     mode: Optional[int] = None                              # POSIX permission bits (e.g. 0o755)
+    link_target: Optional[str] = None                       # used when kind == "symlink"
+    raw_bytes: Optional[bytes] = None                       # used when kind == "binary"
 
     def clone(self) -> "FileState":
         return FileState(
@@ -50,6 +52,8 @@ class FileState:
             line_map=dict(self.line_map),
             provenance=self.provenance,
             mode=self.mode,
+            link_target=self.link_target,
+            raw_bytes=self.raw_bytes,
         )
 
     def to_text(self) -> str:
@@ -96,7 +100,6 @@ _REMOTE_WRITE_HINT_RE = re.compile(
     r"\b(?:rsync|scp|apply_patch|git\s+commit|git\s+push|rm\s|mv\s|mkdir\s|pip\s+install|apt(?:-get)?\s+install|"
     r"curl\b.*(?:-X\s*(?:POST|PUT|DELETE|PATCH)|--data|-d\s)|tee\s|>)\b"
 )
-_MAX_HOST_TEXT_BYTES = 8 * 1024 * 1024
 
 
 def is_remote_command(cmd: str) -> bool:
@@ -229,6 +232,22 @@ class BaseVFS:
             return None
         return Path(self.workspace_root) / norm_path
 
+    def _read_host_disk_symlink(self, norm_path: str) -> Optional[str]:
+        """Optimistic read-only host disk fallback for symlinks (respects anti-leakage pins)."""
+        if not self.enable_host_disk_fallback or not norm_path:
+            return None
+        if self.is_host_path_blocked(norm_path):
+            return None
+        hp = self._resolve_host_path(norm_path)
+        if hp is None:
+            return None
+        try:
+            if hp.is_symlink():
+                return os.readlink(hp)
+        except OSError:
+            return None
+        return None
+
     def _read_host_disk_lines(self, norm_path: str) -> Optional[Tuple[List[str], Optional[int]]]:
         """Optimistic read-only host disk fallback for non-git / untracked files (respects anti-leakage pins)."""
         if not self.enable_host_disk_fallback:
@@ -242,8 +261,6 @@ class BaseVFS:
             if not hp.is_file():
                 return None
             st_os = hp.stat()
-            if st_os.st_size > _MAX_HOST_TEXT_BYTES:
-                return None
             return hp.read_text(encoding="utf-8").splitlines(), (st_os.st_mode & 0o777)
         except (OSError, UnicodeDecodeError):
             return None
@@ -299,6 +316,9 @@ class BaseVFS:
             if txt is not None:
                 mode = 0o755 if self.git_backing.blob_is_executable(norm_path) else None
                 return FileState(kind="complete", lines=txt.splitlines(), provenance="git", mode=mode)
+        target = self._read_host_disk_symlink(norm_path)
+        if target is not None:
+            return FileState(kind="symlink", link_target=target, provenance="host_disk_ro")
         hres = self._read_host_disk_lines(norm_path)
         if hres is not None:
             hlines, hmode = hres
@@ -729,8 +749,47 @@ class CoWBranch:
             return self.overlay[p]
         return self.base.get_file(p)
 
+    def read_symlink(self, path: str) -> Optional[str]:
+        st = self.get_file_state(path)
+        if st is not None and st.kind == "symlink":
+            return st.link_target
+        return None
+
+    def resolve_symlink(self, path: str, *, max_hops: int = 16) -> str:
+        """Resolve workspace-internal symlinks along path components with cycle protection."""
+        cur = self.norm(path)
+        for _ in range(max_hops):
+            if not cur or cur.startswith("/"):
+                return cur
+            parts = cur.split("/")
+            resolved_prefix: Optional[str] = None
+            remainder: List[str] = []
+            for idx in range(len(parts)):
+                prefix = "/".join(parts[: idx + 1])
+                st = self.get_file_state(prefix)
+                if st is not None and st.kind == "symlink" and st.link_target:
+                    target = st.link_target
+                    if target.startswith("/"):
+                        resolved_prefix = normalize_vfs_path(target, workspace_root=self.base.workspace_root)
+                    else:
+                        parent = posixpath.dirname(prefix)
+                        joined = posixpath.join(parent, target) if parent else target
+                        resolved_prefix = posixpath.normpath(joined)
+                        if resolved_prefix == ".":
+                            resolved_prefix = ""
+                    remainder = parts[idx + 1 :]
+                    break
+            if resolved_prefix is None:
+                return cur
+            cur = posixpath.join(resolved_prefix, *remainder) if remainder else resolved_prefix
+            if cur and not cur.startswith("/"):
+                cur = posixpath.normpath(cur)
+                if cur == ".":
+                    cur = ""
+        return cur
+
     def read_complete_lines(self, path: str) -> Tuple[List[str], str]:
-        p = self.norm(path)
+        p = self.resolve_symlink(path)
         st = self.get_file_state(p)
         if st is None:
             raise MissingFileFault(p, "unseen_path", "not observed in trace or pinned git commit")
@@ -740,15 +799,25 @@ class CoWBranch:
             raise MissingFileFault(
                 p, "partial_only", f"only {len(st.line_map)} sparse lines observed; full file not known"
             )
+        if st.kind == "symlink":
+            raise FileNotFoundError(f"Too many levels of symbolic links or dangling link: {p}")
+        if st.kind == "binary":
+            return (st.raw_bytes or b"").decode("utf-8", errors="replace").splitlines(), st.provenance
         return st.lines, st.provenance
 
     def read_line_range(self, path: str, start_1: int, end_1: int) -> Tuple[List[Tuple[int, str]], str]:
-        p = self.norm(path)
+        p = self.resolve_symlink(path)
         st = self.get_file_state(p)
         if st is None:
             raise MissingFileFault(p, "unseen_path")
         if st.kind == "deleted":
             raise FileNotFoundError(f"No such file or directory: {p}")
+        if st.kind == "symlink":
+            raise FileNotFoundError(f"Too many levels of symbolic links or dangling link: {p}")
+        if st.kind == "binary":
+            lines = (st.raw_bytes or b"").decode("utf-8", errors="replace").splitlines()
+            hi = min(end_1, len(lines))
+            return [(i, lines[i - 1]) for i in range(max(1, start_1), hi + 1)], st.provenance
         if st.kind == "complete":
             hi = min(end_1, len(st.lines))
             return [(i, st.lines[i - 1]) for i in range(max(1, start_1), hi + 1)], st.provenance
@@ -768,12 +837,25 @@ class CoWBranch:
                 eff_mode = prev.mode
         self.overlay[p] = FileState(kind="complete", lines=list(lines), provenance="branch_cow", mode=eff_mode)
 
+    def write_symlink(self, path: str, target: str) -> None:
+        p = self.norm(path)
+        self.overlay[p] = FileState(kind="symlink", link_target=str(target), provenance="branch_cow")
+
+    def write_binary(self, path: str, data: bytes, *, mode: Optional[int] = None) -> None:
+        p = self.norm(path)
+        eff_mode = mode
+        if eff_mode is None:
+            prev = self.get_file_state(p)
+            if prev is not None and prev.mode is not None:
+                eff_mode = prev.mode
+        self.overlay[p] = FileState(kind="binary", raw_bytes=bytes(data), provenance="branch_cow", mode=eff_mode)
+
     def delete_file(self, path: str) -> None:
         p = self.norm(path)
         self.overlay[p] = FileState(kind="deleted", provenance="branch_cow")
 
     def list_dir(self, path: str = "") -> List[str]:
-        d = self.norm(path).strip("/")
+        d = self.resolve_symlink(path).strip("/")
         base_ents = self.base.list_dir(d)
         ents: Set[str] = set(base_ents) if base_ents is not None else set()
         pref = (d + "/") if d else ""
@@ -797,7 +879,7 @@ class CoWBranch:
         return sorted(ents)
 
     def iter_known_files_under(self, path: str = "") -> List[str]:
-        d = self.norm(path).strip("/")
+        d = self.resolve_symlink(path).strip("/")
         pref = (d + "/") if d else ""
         found: Set[str] = set()
         if self.base.git_backing is not None:

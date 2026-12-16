@@ -25,7 +25,7 @@ import re
 import shutil
 import stat
 import subprocess
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 from .git_backing import GitRepoPin
 from .trace import ParsedTrace
@@ -436,6 +436,8 @@ def build_bwrap_argv(
     cmd: str,
     shim_dir: Optional[Path] = None,
     vtmp_dir: Optional[Path] = None,
+    ro_bind_dirs: Sequence[str] = (),
+    ro_bind_files: Sequence[str] = (),
 ) -> Tuple[List[str], Optional[str]]:
     """Build `bwrap` command argv mounting `tmp_root` onto `workspace_root` with RO host + private `/tmp`."""
     argv: List[str] = ["bwrap", "--die-with-parent"]
@@ -456,6 +458,21 @@ def build_bwrap_argv(
         argv.extend(["--ro-bind", str(shim_dir), sandbox_shim_path])
 
     argv.extend(["--bind", str(tmp_root), str(workspace_root)])
+    for rel_ro in sorted(ro_bind_dirs):
+        host_dir = workspace_root / rel_ro
+        if host_dir.is_dir():
+            (tmp_root / rel_ro).mkdir(parents=True, exist_ok=True)
+            argv.extend(["--ro-bind", str(host_dir), str(workspace_root / rel_ro)])
+    for rel_ro in sorted(ro_bind_files):
+        host_f = workspace_root / rel_ro
+        if host_f.is_file():
+            mp = tmp_root / rel_ro
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            if mp.is_symlink():
+                mp.unlink()
+            if not mp.exists():
+                mp.touch()
+            argv.extend(["--ro-bind", str(host_f), str(workspace_root / rel_ro)])
     chdir_target = (workspace_root / rel_cwd) if rel_cwd else workspace_root
     argv.extend(["--chdir", str(chdir_target)])
 
@@ -472,8 +489,22 @@ def build_bwrap_argv(
 
 def apply_deterministic_mtimes(root: Path, epoch_sec: int) -> None:
     """Pin all file mtimes under `root` to `epoch_sec` for deterministic `ls -lt` / `stat` ordering."""
-    for p in root.rglob("*"):
-        try:
-            os.utime(p, (epoch_sec, epoch_sec))
-        except OSError:
-            pass
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dir_p = Path(dirpath)
+        kept: List[str] = []
+        for dname in dirnames:
+            full_d = dir_p / dname
+            if not full_d.is_symlink():
+                kept.append(dname)
+                try:
+                    os.utime(full_d, (epoch_sec, epoch_sec))
+                except OSError:
+                    pass
+        dirnames[:] = kept
+        for fname in filenames:
+            full_f = dir_p / fname
+            if not full_f.is_symlink():
+                try:
+                    os.utime(full_f, (epoch_sec, epoch_sec))
+                except OSError:
+                    pass

@@ -138,7 +138,7 @@ class ParsedTrace:
             t = it.get("type")
             if t == "context_prefix":
                 out.extend(it.get("prefix_items", []))
-            elif t in ("message", "tool_call", "tool_result"):
+            elif t in ("instructions", "message", "tool_call", "tool_result"):
                 out.append(it)
         return out
 
@@ -258,7 +258,7 @@ def build_replay_context(
     *,
     model_name: str,
     tool_specs: Sequence[ToolSpec],
-    instructions: str = DEFAULT_REPLAY_INSTRUCTIONS,
+    instructions: Optional[str] = None,
     redact: Optional[Callable[[str], str]] = None,
     allowed_tool_names: Optional[Set[str]] = None,
     continuation_prompt: str = "Please continue and verify your changes.",
@@ -268,15 +268,21 @@ def build_replay_context(
     - Preserves full prefix length (no artificial replay-side context truncation).
     - Pairs every `tool_call` with its `tool_result` and drops orphaned calls cleanly.
     - Applies optional `redact` callback to all message text, tool arguments, and tool outputs.
+    - Follows the regular CLI flow for instructions: adds `Instructions(...)` only when
+      explicitly supplied by the caller or already present in the trace's active context.
     """
     red: Callable[[str], str] = redact if redact is not None else (lambda s: s)
     allowed = allowed_tool_names or {s.name for s in tool_specs}
 
     kept: List[Dict[str, Any]] = []
     pending_calls: Dict[str, Dict[str, Any]] = {}
+    trace_instructions: Optional[str] = None
     for it in raw_items:
         t = it.get("type")
-        if t == "message":
+        if t == "instructions":
+            if isinstance(it.get("text"), str):
+                trace_instructions = red(it["text"])
+        elif t == "message":
             role = it.get("role")
             if role not in ("user", "assistant"):
                 continue
@@ -325,11 +331,13 @@ def build_replay_context(
     if not sliced or (sliced[-1].get("type") == "message" and sliced[-1].get("role") == "assistant"):
         sliced.append({"type": "message", "role": "user", "content": continuation_prompt})
 
+    effective_instructions = instructions if instructions is not None else trace_instructions
     ctx_items: List[InteractionItem] = [
         Init(prefix_id=f"por-{uuid.uuid4().hex[:12]}", model=model_name),
-        Instructions(instructions),
-        Tools(specs=tuple(tool_specs)),
     ]
+    if effective_instructions is not None:
+        ctx_items.append(Instructions(effective_instructions))
+    ctx_items.append(Tools(specs=tuple(tool_specs)))
     for x in sliced:
         t = x["type"]
         if t == "message":

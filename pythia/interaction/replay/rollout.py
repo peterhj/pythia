@@ -34,7 +34,6 @@ from .interceptor import (
 )
 from .repro import ReproConfig, ReproLevel
 from .trace import (
-    DEFAULT_REPLAY_INSTRUCTIONS,
     ParsedTrace,
     build_replay_context,
     format_exec_envelope,
@@ -315,7 +314,8 @@ def run_model_rollout(
     sample_params: Optional[SampleParams] = None,
     exec_policy: ExecPolicy = "optimistic",
     repro: Union[ReproLevel, ReproConfig] = "ambient",
-    instructions: str = DEFAULT_REPLAY_INSTRUCTIONS,
+    allow_network: bool = False,
+    instructions: Optional[str] = None,
     redact: Optional[Callable[[str], str]] = None,
     enable_coldstart: bool = True,
     toolset: Optional[str] = None,
@@ -352,6 +352,7 @@ def run_model_rollout(
             workspace_root=ws or trace.workspace_cwd,
             exec_policy=exec_policy,
             repro=repro,
+            allow_network=allow_network,
         )
 
     params = sample_params if sample_params is not None else SampleParams()
@@ -373,30 +374,11 @@ def run_model_rollout(
         on_compact_request=(compact_requests.append if enable_coldstart else None),
         redact_output=redact,
     ) as env:
-        effective_instructions = instructions
-        if instructions == DEFAULT_REPLAY_INSTRUCTIONS and toolset is not None:
-            tool_names = [s.name for s in env.tool_specs]
-            if tool_names == ["icron"]:
-                effective_instructions = (
-                    "You are a software engineering assistant working in a local repository. "
-                    "Use the provided `icron` tool to run Python (including file I/O, `os`, and "
-                    "`subprocess`) to inspect files, make edits, and verify with tests."
-                )
-            elif tool_names:
-                listed = ", ".join(f"`{name}`" for name in tool_names)
-                effective_instructions = (
-                    "You are a software engineering assistant working in a local repository. "
-                    f"Use the provided tools ({listed}) to inspect files, make edits, and verify with tests."
-                )
-            else:
-                effective_instructions = (
-                    "You are a software engineering assistant. Answer using the provided conversation context."
-                )
         ctx = build_replay_context(
             eng.prompt_context(),
             model_name=str(resolved_model_name),
             tool_specs=env.tool_specs,
-            instructions=effective_instructions,
+            instructions=instructions,
             redact=redact,
         )
         if ctx is None:
