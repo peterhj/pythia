@@ -19,6 +19,8 @@ from typing import List, Optional, Set
 from ..chat_completions import ChatCompletionsModel
 from ..model import SampleParams
 from ..model_catalog import BUILTIN_MODEL_CATALOG
+from ..model_config import model_from_binding
+from ..toolsets import TOOLSET_NAMES, toolset_argument
 from .git_backing import discover_local_git_repos
 from .interceptor import PartialObservationReplay
 from .rollout import TraceEchoSampler, parse_trace_spec, run_branch_rollout, run_model_rollout
@@ -124,18 +126,30 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     signal.signal(signal.SIGTERM, _on_sigterm)
 
-    auth_mode = "none" if not args.api_key else "bearer"
-    binding = BUILTIN_MODEL_CATALOG.bind(
-        "chat-completions",
-        args.model,
-        endpoint_url=args.endpoint_url,
-        endpoint_auth=auth_mode,
-    )
-    model = ChatCompletionsModel(
-        binding=binding,
-        api_key=(args.api_key or None),
-        request_timeout_seconds=args.request_timeout,
-    )
+    if args.endpoint_url:
+        auth_mode = "none" if not args.api_key else "bearer"
+        binding = BUILTIN_MODEL_CATALOG.bind(
+            "chat-completions",
+            args.model,
+            endpoint_url=args.endpoint_url,
+            endpoint_auth=auth_mode,
+        )
+        model = ChatCompletionsModel(
+            binding=binding,
+            api_key=(args.api_key or None),
+            request_timeout_seconds=args.request_timeout,
+        )
+    else:
+        binding = BUILTIN_MODEL_CATALOG.bind(
+            None,
+            args.model,
+            endpoint_auth=("supplied" if args.api_key else None),
+        )
+        model = model_from_binding(
+            binding,
+            api_key=(args.api_key or None),
+            request_timeout_seconds=args.request_timeout,
+        )
     out_p = Path(args.out)
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
@@ -150,7 +164,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 print(f"Reached --max-total-tokens {args.max_total_tokens} (tot={tot_tokens}); stopping.", flush=True)
                 break
             tp, explicit_turn = parse_trace_spec(raw_spec)
-            tok_trace = None if (not args.token_trace or args.token_trace.lower() == "none") else args.token_trace
+            raw_tok_trace = args.token_trace
+            if raw_tok_trace is None:
+                tok_trace = "token_ids" if args.endpoint_url else None
+            else:
+                tok_trace = None if (not raw_tok_trace or raw_tok_trace.lower() == "none") else raw_tok_trace
             extra = {"reasoning_effort": args.reasoning_effort} if args.reasoning_effort else None
             params = SampleParams(
                 max_output_tokens=args.max_output_tokens,
@@ -178,6 +196,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                     sample_params=params,
                     exec_policy=args.exec_policy,
                     repro=args.repro,
+                    toolset=args.toolset,
+                    auto_compaction_context_tokens=args.auto_compaction_context_tokens,
+                    max_steps=args.max_steps,
                     save_path=save_target,
                     save_log_reasoning=args.save_log_reasoning,
                 )
@@ -279,7 +300,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_echo.set_defaults(func=cmd_echo)
 
     p_run = sub.add_parser("run", help="Run live model rollouts inside partial-observation replay")
-    p_run.add_argument("--endpoint-url", required=True)
+    p_run.add_argument("--endpoint-url", default="", help="Optional Chat Completions URL; omit to use --model from the built-in catalog")
     p_run.add_argument("--model", required=True)
     p_run.add_argument("--api-key", default="", help="Optional bearer API key (empty => endpoint_auth='none')")
     p_run.add_argument("--workspace", required=True)
@@ -291,10 +312,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_run.add_argument("--top-p", type=float, default=None)
     p_run.add_argument("--seed", type=int, default=None)
     p_run.add_argument("--reasoning-effort", default=None, help="Optional SampleParams.extra['reasoning_effort']")
-    p_run.add_argument("--token-trace", default="token_ids", help="SampleParams.token_trace (e.g. token_ids, none, or empty)")
+    p_run.add_argument("--token-trace", default=None, help="SampleParams.token_trace (defaults to token_ids with --endpoint-url, else none)")
     p_run.add_argument("--request-timeout", type=float, default=1800.0)
     p_run.add_argument("--exec-policy", choices=("optimistic", "pessimistic"), default="optimistic")
     p_run.add_argument("--repro", choices=("ambient", "ambient_sandbox", "deterministic_env", "isolated_ns"), default="ambient")
+    p_run.add_argument("--toolset", default=None, type=toolset_argument, metavar="{" + ",".join(TOOLSET_NAMES) + "}")
+    p_run.add_argument("--auto-compaction-context-tokens", type=int, default=None)
+    p_run.add_argument("--max-steps", type=int, default=None)
     p_run.add_argument("--save", default="", help="Pythia CLI save prefix (PREFIX.jsonl + PREFIX._private/context.jsonl)")
     p_run.add_argument("--save-dir", default="", help="Directory for per-trace Pythia CLI saves")
     p_run.add_argument("--save-log-reasoning", choices=("nil", "assistant"), default="nil")

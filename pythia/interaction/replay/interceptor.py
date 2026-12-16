@@ -14,13 +14,17 @@ import difflib
 from enum import Enum
 import fnmatch
 import hashlib
+import json
 from pathlib import Path
 import posixpath
 import re
+import secrets
 import shlex
 import time
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Set, Tuple, Union
 
+from ..loop.icron import IcronError as _IcronError
+from ..loop.icron import _read_call as _read_icron_call
 from ._patch import apply_hunks_to_lines, parse_patch
 from ._sandbox import run_sandbox_subprocess
 from ._shell import (
@@ -69,6 +73,118 @@ class ExecutionStatus(str, Enum):
     UNSUPPORTED_COMMAND = "unsupported_command"
 
 
+_ICRON_MAX_OUTPUT_CHARS = 16_000
+_ICRON_SANDBOX_RUNNER = (
+    "import ast, asyncio, base64, datetime, importlib, json, pickle, sys, traceback, types\n"
+    "from types import SimpleNamespace\n"
+    "payload = json.loads(sys.stdin.read())\n"
+    "source = payload['code']\n"
+    "given_text = payload.get('text')\n"
+    "state_b64 = payload.get('state_b64') or ''\n"
+    "sentinel = payload.get('sentinel') or ''\n"
+    "class _ReplayIcron:\n"
+    "    def __init__(self, txt):\n"
+    "        self.current = SimpleNamespace(text=txt)\n"
+    "    def jobs(self):\n"
+    "        return ()\n"
+    "    def now(self):\n"
+    "        return datetime.datetime.now(datetime.timezone.utc).astimezone()\n"
+    "_RESERVED = {'__builtins__', '__name__', '__pythia_icron_last__', 'icron', 'text'}\n"
+    "ns = {\n"
+    "    '__name__': '__main__',\n"
+    "    'asyncio': asyncio,\n"
+    "    'print': print,\n"
+    "    'icron': _ReplayIcron(given_text),\n"
+    "}\n"
+    "if state_b64:\n"
+    "    try:\n"
+    "        saved = pickle.loads(base64.b64decode(state_b64))\n"
+    "        for k, entry in saved.items():\n"
+    "            kind = entry[0]\n"
+    "            try:\n"
+    "                if kind == 'module':\n"
+    "                    ns[k] = importlib.import_module(entry[1])\n"
+    "                elif kind == 'attr':\n"
+    "                    obj = importlib.import_module(entry[1])\n"
+    "                    for part in entry[2].split('.'):\n"
+    "                        obj = getattr(obj, part)\n"
+    "                    ns[k] = obj\n"
+    "                elif kind == 'pickle':\n"
+    "                    ns[k] = pickle.loads(entry[1])\n"
+    "            except Exception:\n"
+    "                pass\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "if given_text is not None:\n"
+    "    ns['text'] = given_text\n"
+    "exit_code = 0\n"
+    "has_expr = False\n"
+    "try:\n"
+    "    tree = ast.parse(source, '<icron exec>', 'exec')\n"
+    "    has_expr = bool(tree.body) and isinstance(tree.body[-1], ast.Expr)\n"
+    "    if has_expr:\n"
+    "        tree.body[-1] = ast.Assign(\n"
+    "            targets=[ast.Name(id='__pythia_icron_last__', ctx=ast.Store())],\n"
+    "            value=tree.body[-1].value,\n"
+    "        )\n"
+    "        ast.fix_missing_locations(tree)\n"
+    "    code_obj = compile(tree, '<icron exec>', 'exec', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)\n"
+    "    res = eval(code_obj, ns, ns)\n"
+    "    if asyncio.iscoroutine(res):\n"
+    "        asyncio.run(res)\n"
+    "except SystemExit as exc:\n"
+    "    sys.stdout.flush()\n"
+    "    sys.stderr.flush()\n"
+    "    code = exc.code\n"
+    "    if code not in (None, 0):\n"
+    "        exit_code = code if isinstance(code, int) else 1\n"
+    "except BaseException:\n"
+    "    sys.stdout.flush()\n"
+    "    traceback.print_exc()\n"
+    "    exit_code = 1\n"
+    "else:\n"
+    "    if has_expr and '__pythia_icron_last__' in ns:\n"
+    "        val = ns['__pythia_icron_last__']\n"
+    "        if val is not None:\n"
+    "            r = repr(val)\n"
+    "            if len(r) > 2000:\n"
+    "                r = r[:2000] + f'... [truncated {len(r) - 2000} chars]'\n"
+    "            print(r)\n"
+    "finally:\n"
+    "    sys.stdout.flush()\n"
+    "    sys.stderr.flush()\n"
+    "    if sentinel:\n"
+    "        out_state = {}\n"
+    "        total_bytes = 0\n"
+    "        for k, v in ns.items():\n"
+    "            if k in _RESERVED or (k.startswith('__') and k.endswith('__')):\n"
+    "                continue\n"
+    "            if isinstance(v, types.ModuleType):\n"
+    "                out_state[k] = ('module', v.__name__)\n"
+    "                continue\n"
+    "            mod = getattr(v, '__module__', None)\n"
+    "            qual = getattr(v, '__qualname__', None)\n"
+    "            if isinstance(mod, str) and mod != '__main__' and isinstance(qual, str) and '<locals>' not in qual:\n"
+    "                out_state[k] = ('attr', mod, qual)\n"
+    "                continue\n"
+    "            try:\n"
+    "                raw = pickle.dumps(v)\n"
+    "            except Exception:\n"
+    "                continue\n"
+    "            if len(raw) <= 2097152 and total_bytes + len(raw) <= 4194304:\n"
+    "                out_state[k] = ('pickle', raw)\n"
+    "                total_bytes += len(raw)\n"
+    "        try:\n"
+    "            blob = base64.b64encode(pickle.dumps(out_state)).decode('ascii')\n"
+    "            sys.stdout.write(f'\\n{sentinel}:{blob}\\n')\n"
+    "            sys.stdout.flush()\n"
+    "        except Exception:\n"
+    "            pass\n"
+    "if exit_code:\n"
+    "    sys.exit(exit_code)\n"
+)
+
+
 @dataclass
 class ToolExecResult:
     tool_name: str
@@ -99,6 +215,7 @@ class PartialObservationInterceptor:
         fault_synthesizer: Optional[Callable[[MissingFileFault, CoWBranch], Optional[List[str]]]] = None,
         external_handler: Optional[Callable[[str, str, CoWBranch], Optional[ToolExecResult]]] = None,
         clock_ticks: int = 0,
+        icron_state_b64: str = "",
     ) -> None:
         self.branch = branch
         self.exec_policy: ExecPolicy = exec_policy
@@ -112,6 +229,7 @@ class PartialObservationInterceptor:
         self._chunk_seq = 0
         self._clock_ticks = clock_ticks
         self._turn_opt_sources: List[str] = []
+        self._icron_state_b64: str = icron_state_b64
 
     def _next_virtual_epoch(self) -> int:
         ep = self.repro.clock_start_epoch + self._clock_ticks * self.repro.clock_step_sec
@@ -158,42 +276,7 @@ class PartialObservationInterceptor:
                 handled = self.external_handler("icron", str(arguments), self.branch)
                 if handled is not None:
                     return handled
-            call_s = str(arguments.get("call") or "").strip()
-            if re.fullmatch(r"jobs\s*\(\s*\)", call_s):
-                return ToolExecResult(
-                    tool_name=tool_name,
-                    status=ExecutionStatus.OK,
-                    output="0 pending jobs\n",
-                    success=True,
-                    exit_code=0,
-                    provenance="vfs_builtin",
-                    wall_sec=time.monotonic() - t0,
-                )
-            if re.fullmatch(r"help\s*\([^)]*\)", call_s):
-                return ToolExecResult(
-                    tool_name=tool_name,
-                    status=ExecutionStatus.OK,
-                    output=(
-                        "Available in replay: compact(focus=None), jobs(). "
-                        "Background scheduling and code jobs are disabled; run commands via exec_command.\n"
-                    ),
-                    success=True,
-                    exit_code=0,
-                    provenance="vfs_builtin",
-                    wall_sec=time.monotonic() - t0,
-                )
-            return ToolExecResult(
-                tool_name=tool_name,
-                status=ExecutionStatus.UNVERIFIABLE_EXTERNAL,
-                output=(
-                    "icron scheduling/code execution is disabled in this environment; "
-                    "run Python or shell commands directly via exec_command."
-                ),
-                success=False,
-                exit_code=1,
-                provenance="external_fail_closed",
-                wall_sec=time.monotonic() - t0,
-            )
+            return self._exec_icron(arguments, t0)
         if tool_name == "write_stdin":
             return ToolExecResult(
                 tool_name=tool_name,
@@ -211,6 +294,136 @@ class PartialObservationInterceptor:
             success=False,
             exit_code=1,
             provenance="unsupported",
+            wall_sec=time.monotonic() - t0,
+        )
+
+    def _exec_icron(self, arguments: Mapping[str, Any], t0: float) -> ToolExecResult:
+        try:
+            call = _read_icron_call(arguments)
+        except _IcronError as exc:
+            return ToolExecResult(
+                tool_name="icron",
+                status=ExecutionStatus.TOOL_ERROR,
+                output=str(exc),
+                success=False,
+                exit_code=1,
+                provenance="icron_error",
+                wall_sec=time.monotonic() - t0,
+            )
+
+        if call.name == "jobs":
+            return ToolExecResult(
+                tool_name="icron",
+                status=ExecutionStatus.OK,
+                output="0 pending jobs\n",
+                success=True,
+                exit_code=0,
+                provenance="vfs_builtin",
+                wall_sec=time.monotonic() - t0,
+            )
+        if call.name == "help":
+            return ToolExecResult(
+                tool_name="icron",
+                status=ExecutionStatus.OK,
+                output=(
+                    "Available in replay: exec(wait=10) (runs Python in the replay sandbox with "
+                    "os/subprocess/file I/O and optional text), compact(focus=None), jobs(). "
+                    "Background scheduling and yield are disabled in replay.\n"
+                ),
+                success=True,
+                exit_code=0,
+                provenance="vfs_builtin",
+                wall_sec=time.monotonic() - t0,
+            )
+        if call.name == "compact":
+            return ToolExecResult(
+                tool_name="icron",
+                status=ExecutionStatus.OK,
+                output="Compaction scheduled once this tool batch is saved.",
+                success=True,
+                exit_code=0,
+                provenance="coldstart_compact",
+                wall_sec=time.monotonic() - t0,
+            )
+        if call.name == "exec":
+            code = str(call.arguments["code"])
+            given_text = call.arguments.get("text")
+            wait = call.arguments.get("wait", 10)
+            if not self.allow_sandbox_exec:
+                return ToolExecResult(
+                    tool_name="icron",
+                    status=ExecutionStatus.UNVERIFIABLE_EXTERNAL,
+                    output="icron code execution is disabled when sandbox execution is off.",
+                    success=False,
+                    exit_code=1,
+                    provenance="external_fail_closed",
+                    wall_sec=time.monotonic() - t0,
+                )
+            if (
+                not self.repro.ro_host_bind
+                and has_unsafe_host_mutation(code, workspace_root=self.branch.base.workspace_root)
+            ):
+                return ToolExecResult(
+                    tool_name="icron",
+                    status=ExecutionStatus.UNVERIFIABLE_EXTERNAL,
+                    output="icron code blocked: potentially mutates paths outside the replay workspace.",
+                    success=False,
+                    exit_code=1,
+                    provenance="external_fail_closed",
+                    wall_sec=time.monotonic() - t0,
+                )
+            cur_epoch = self._next_virtual_epoch() if (self.repro.pin_clock or self.repro.pin_mtimes) else 0
+            wait_sec = float(wait) if isinstance(wait, (int, float)) and wait > 0 else 10.0
+            eff_timeout = min(self.sandbox_timeout_sec, max(10.0, wait_sec))
+            sentinel = f"__PYTHIA_ICRON_STATE_{secrets.token_hex(8)}__"
+            payload_json = json.dumps({
+                "code": code,
+                "text": given_text,
+                "state_b64": self._icron_state_b64,
+                "sentinel": sentinel,
+            })
+            runner_cmd = f"python3 -c {shlex.quote(_ICRON_SANDBOX_RUNNER)}"
+            out, ec, prov_name, touched, timed_out = run_sandbox_subprocess(
+                self.branch,
+                self.repro,
+                runner_cmd,
+                exec_policy=self.exec_policy,
+                cur_epoch=cur_epoch,
+                timeout_sec=eff_timeout,
+                hydrate_hint=code,
+                stdin_text=payload_json,
+                note_provenance=self._note_provenance,
+            )
+            marker = f"\n{sentinel}:"
+            if marker in out:
+                head_out, tail_state = out.rsplit(marker, 1)
+                state_line = tail_state.splitlines()[0].strip() if tail_state else ""
+                if state_line:
+                    self._icron_state_b64 = state_line
+                out = head_out
+            wall = time.monotonic() - t0
+            if len(out) > _ICRON_MAX_OUTPUT_CHARS:
+                head_n = int(_ICRON_MAX_OUTPUT_CHARS * 0.8)
+                tail_n = _ICRON_MAX_OUTPUT_CHARS - head_n
+                out = out[:head_n] + "\n...[truncated]...\n" + out[-tail_n:]
+            return ToolExecResult(
+                tool_name="icron",
+                status=(ExecutionStatus.OK if (not timed_out and ec == 0) else ExecutionStatus.TOOL_ERROR),
+                output=out if out else f"(no output; wall time: {wall:.3f}s)\n",
+                success=(not timed_out and ec == 0),
+                exit_code=(124 if timed_out else ec),
+                provenance=prov_name,
+                touched_paths=touched,
+                wall_sec=wall,
+                optimistic_sources=list(self._turn_opt_sources),
+            )
+        return ToolExecResult(
+            tool_name="icron",
+            status=ExecutionStatus.UNVERIFIABLE_EXTERNAL,
+            output="icron background scheduling/yield is disabled in replay; use exec() to run Python directly.",
+            success=False,
+            exit_code=1,
+            provenance="external_fail_closed",
             wall_sec=time.monotonic() - t0,
         )
 
@@ -1360,6 +1573,7 @@ class ReplayBranchHandle:
             fault_synthesizer=self.interceptor.fault_synthesizer,
             external_handler=self.interceptor.external_handler,
             clock_ticks=self.interceptor._clock_ticks,
+            icron_state_b64=self.interceptor._icron_state_b64,
         )
         return ReplayBranchHandle(branch_id=new_branch_id, branch=child_cow, interceptor=child_int, replay=self.replay)
 

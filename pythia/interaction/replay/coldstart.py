@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 from ..compaction import ColdstartCompactor, CompactionError, CompactionLog, NothingToCompact
 from ..context import InteractionContext
 from ..environment import ToolSpec
-from ..save import save_interaction_save
+from ..save import public_log_lines, save_interaction_save
 from .interceptor import ReplayBranchHandle
 
 _ICRON_COMPACT_RE = re.compile(r"^\s*compact\s*\((.*)\)\s*$", re.DOTALL)
@@ -38,15 +38,19 @@ class BranchColdstartManager:
         self.rel_log = f".interaction/replay_{branch_id}.jsonl"
         self.rel_summary = f".interaction/replay_{branch_id}.summary.md"
         self.log_path = temp_root / self.rel_log
+        self.full_log_path = temp_root / f".interaction/replay_{branch_id}._private/context.jsonl"
         self.summary_path = temp_root / self.rel_summary
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        self.comp_log = CompactionLog(path=self.log_path, cwd=temp_root)
+        self.full_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.comp_log = CompactionLog(path=self.log_path, cwd=temp_root, source=self.full_log_path)
         self.compactor = ColdstartCompactor(self.comp_log)
         self.compactions = 0
         self.materialized = False
 
     def sync_to_branch(self, ctx: InteractionContext, handle: ReplayBranchHandle) -> None:
-        save_interaction_save(self.log_path, ctx)
+        save_interaction_save(self.full_log_path, ctx)
+        raw = self.full_log_path.read_bytes()
+        self.log_path.write_bytes(b"".join(public_log_lines(raw)))
         if self.materialized:
             txt = self.log_path.read_text(encoding="utf-8", errors="replace")
             handle.branch.write_complete_lines(self.rel_log, txt.splitlines())

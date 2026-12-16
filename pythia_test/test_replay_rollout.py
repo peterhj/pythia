@@ -260,6 +260,98 @@ class ReplayRolloutTests(unittest.TestCase):
             self.assertIn("ExecPolicy: optimistic", buf.getvalue())
             self.assertIn("Trace-echo audit", buf.getvalue())
 
+    def test_run_model_rollout_toolset_icron_auto_coldstart_compaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "data.txt").write_text("alpha=123\nbeta=456\n", encoding="utf-8")
+            tp = ws / "trace.jsonl"
+            _write_trace(
+                tp,
+                [
+                    {"type": "init", "prefix_id": "ctx_icron_cs", "model": "test"},
+                    {"type": "message", "role": "user", "content": "Investigate data.txt and compute alpha + beta."},
+                    {"type": "message", "role": "assistant", "content": "I will check data.txt shortly. " + ("notes " * 450)},
+                    {"type": "tool_call", "name": "exec_command", "call_id": "c1", "arguments_json": json.dumps({"cmd": "cat data.txt"})},
+                    {"type": "tool_result", "call_id": "c1", "output": format_exec_envelope("alpha=123\nbeta=456\n"), "success": True},
+                    {"type": "message", "role": "user", "content": "Please verify the sum of alpha and beta from data.txt."},
+                    {"type": "tool_call", "name": "exec_command", "call_id": "c2", "arguments_json": json.dumps({"cmd": "wc -l data.txt"})},
+                    {"type": "tool_result", "call_id": "c2", "output": format_exec_envelope("2 data.txt\n"), "success": True},
+                ],
+            )
+
+            class _IcronColdstartModel:
+                def __init__(self) -> None:
+                    self.seen_tool_names: List[List[str]] = []
+                    self.seen_pointers: List[str] = []
+                    self._step = 0
+
+                def sample(self, context, *, tools=(), sample_params=None):
+                    del sample_params
+                    self.seen_tool_names.append([s.name for s in tools])
+                    items = context.model_items()
+                    self._step += 1
+                    if self._step == 1:
+                        pointer_text = next(
+                            it.content for it in items
+                            if isinstance(it, Message) and it.role == "user" and "compacted" in it.content
+                        )
+                        self.seen_pointers.append(pointer_text)
+                        import re as _re
+                        log_m = _re.search(r"saved in `([^`]+)`", pointer_text)
+                        sum_m = _re.search(r"template is in `([^`]+)`", pointer_text)
+                        line_m = _re.search(r'first line to "(Covers lines [^"]+)"', pointer_text)
+                        assert log_m and sum_m and line_m, pointer_text
+                        log_rel, sum_rel, first_line = log_m.group(1), sum_m.group(1), line_m.group(1)
+                        code = (
+                            "import json, pathlib, subprocess\n"
+                            f"lines = pathlib.Path({log_rel!r}).read_text().splitlines()\n"
+                            f"pathlib.Path({sum_rel!r}).write_text(text)\n"
+                            "out = subprocess.check_output(['cat', 'data.txt'], text=True)\n"
+                            "print(f'LOG_LINES={len(lines)}')\n"
+                            "print(out.strip())\n"
+                        )
+                        return ModelSample(
+                            items=(
+                                ToolCall(
+                                    name="icron",
+                                    call_id="ic1",
+                                    arguments_json=json.dumps({
+                                        "code": code,
+                                        "text": f"{first_line}\n\n## Goal\nSum alpha and beta from data.txt.\n",
+                                    }),
+                                ),
+                            ),
+                            stop_reason="tool_use",
+                        )
+                    return ModelSample(
+                        items=(Message(role="assistant", content="alpha + beta = 579."),),
+                        stop_reason="end_turn",
+                    )
+
+            model = _IcronColdstartModel()
+            save_prefix_p = ws / "saves" / "icron_cs"
+            rec = run_model_rollout(
+                model,
+                tp,
+                model_name="fake-codex",
+                workspace_root=ws,
+                branch_at_turn=1,
+                toolset="icron",
+                auto_compaction_context_tokens=600,
+                save_path=save_prefix_p,
+            )
+            self.assertEqual(rec["coldstart_compactions"], 1)
+            self.assertEqual(model.seen_tool_names, [["icron"], ["icron"]])
+            self.assertEqual(len(model.seen_pointers), 1)
+            self.assertEqual(rec["final_assistant_text"], "alpha + beta = 579.")
+            self.assertEqual(rec["tool_status_counts"], {"ok": 1})
+            summary_p = ws / "saves" / "icron_cs.summary.md"
+            self.assertTrue(summary_p.is_file())
+            summary_txt = summary_p.read_text(encoding="utf-8")
+            self.assertIn("Covers lines 1", summary_txt)
+            self.assertIn("Sum alpha and beta from data.txt.", summary_txt)
+            self.assertFalse((ws / ".interaction").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

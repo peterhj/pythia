@@ -273,6 +273,66 @@ class ReplayInterceptorTests(unittest.TestCase):
                 self.assertIsNotNone(env.latest_plan)
                 self.assertEqual(env.latest_plan.plan[0].step, "Check hello")
 
+    def test_icron_exec_in_sandbox_and_toolset_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "hello.py").write_text("VALUE = 7\n", encoding="utf-8")
+            tp = ws / "trace.jsonl"
+            _write_trace(
+                tp,
+                [
+                    {"type": "init", "prefix_id": "ctx_icron_sb", "model": "test"},
+                    {"type": "message", "role": "user", "content": "Inspect hello.py"},
+                    {"type": "tool_call", "name": "exec_command", "call_id": "c1", "arguments_json": json.dumps({"cmd": "cat hello.py"})},
+                    {"type": "tool_result", "call_id": "c1", "output": format_exec_envelope("VALUE = 7\n"), "success": True},
+                ],
+            )
+            trace = parse_interaction_trace(tp, default_cwd=str(ws))
+            repro_level = "ambient_sandbox" if probe_bwrap_capabilities()[0] else "ambient"
+            rep = PartialObservationReplay(
+                trace, 1, workspace_root=ws, exec_policy="optimistic", repro=repro_level, enable_git_backing=False,
+            )
+            with ReplayEnvironment(rep.fork_branch("icron_only"), toolset="icron") as env:
+                self.assertEqual([s.name for s in env.tool_specs], ["icron"])
+                # Execute Python with file I/O, os.system, top-level await, and text write.
+                res = env.execute_tool_calls(
+                    [
+                        ToolCall(
+                            name="icron",
+                            call_id="i1",
+                            arguments_json=json.dumps({
+                                "code": (
+                                    "import asyncio, os, pathlib\n"
+                                    "txt = pathlib.Path('hello.py').read_text().strip()\n"
+                                    "os.system('echo SHELL_FROM_ICRON')\n"
+                                    "val = await asyncio.to_thread(lambda: txt + ':ok')\n"
+                                    "pathlib.Path('written_by_icron.txt').write_text(text)\n"
+                                    "val\n"
+                                ),
+                                "text": "SAVED_BY_ICRON\n",
+                            }),
+                        ),
+                    ]
+                )
+                self.assertTrue(res.items[0].success, res.items[0].output)
+                self.assertIn("SHELL_FROM_ICRON", res.items[0].output)
+                self.assertIn("VALUE = 7:ok", res.items[0].output)
+                self.assertFalse((ws / "written_by_icron.txt").exists())
+                self.assertIn("written_by_icron.txt", env.handle.branch.overlay)
+                self.assertEqual(env.handle.branch.overlay["written_by_icron.txt"].to_text(), "SAVED_BY_ICRON\n")
+                # Variables and imports persist across icron calls (matching live Icron).
+                res2 = env.execute_tool_calls(
+                    [
+                        ToolCall(
+                            name="icron",
+                            call_id="i2",
+                            arguments_json=json.dumps({"code": "f'{txt}:{pathlib.Path(\"written_by_icron.txt\").read_text().strip()}'"}),
+                        ),
+                    ]
+                )
+                self.assertTrue(res2.items[0].success, res2.items[0].output)
+                self.assertIn("VALUE = 7:SAVED_BY_ICRON", res2.items[0].output)
+
 
 if __name__ == "__main__":
     unittest.main()

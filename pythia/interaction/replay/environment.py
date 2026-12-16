@@ -8,6 +8,7 @@ from ..default_environment import DefaultEnvironment
 from ..environment import Environment, Tool, ToolOutcome, ToolSpec
 from ..local_tools import PlanState, PlanStore, create_update_plan_tool
 from ..loop import icron as _pythia_icron
+from ..toolsets import TOOLSETS, parse_toolset
 from .coldstart import parse_icron_compact_focus
 from .interceptor import ExecutionStatus, ReplayBranchHandle, ToolExecResult
 
@@ -16,10 +17,19 @@ def canonical_replay_tool_specs(
     workspace_root: str = ".",
     *,
     include_icron: bool = True,
+    toolset: Optional[str] = None,
 ) -> Tuple[ToolSpec, ...]:
     """Return Pythia's canonical local ToolSpecs (+ `icron`) so replay schemas match live sessions verbatim."""
-    with DefaultEnvironment(cwd=workspace_root or ".") as tmp_env:
-        specs = list(tmp_env.tool_specs)
+    if toolset is not None:
+        resolved = TOOLSETS[parse_toolset(toolset)]
+        include_local = resolved.local_tools
+        include_icron = resolved.icron
+    else:
+        include_local = True
+    specs: List[ToolSpec] = []
+    if include_local:
+        with DefaultEnvironment(cwd=workspace_root or ".") as tmp_env:
+            specs.extend(tmp_env.tool_specs)
     if include_icron and all(s.name != "icron" for s in specs):
         specs.append(
             ToolSpec(
@@ -45,6 +55,7 @@ class ReplayEnvironment(Environment):
         handle: ReplayBranchHandle,
         *,
         enable_icron: bool = True,
+        toolset: Optional[str] = None,
         on_plan_update: Optional[Callable[[PlanState], None]] = None,
         on_compact_request: Optional[Callable[[Optional[str]], None]] = None,
         redact_output: Optional[Callable[[str], str]] = None,
@@ -58,7 +69,7 @@ class ReplayEnvironment(Environment):
         self._closed = False
 
         ws = handle.replay.workspace_root if handle.replay is not None else (handle.branch.base.workspace_root or ".")
-        specs = canonical_replay_tool_specs(ws, include_icron=enable_icron)
+        specs = canonical_replay_tool_specs(ws, include_icron=enable_icron, toolset=toolset)
         plan_tool = create_update_plan_tool(self._plan_store)
 
         def _make_handler(name: str):

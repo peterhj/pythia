@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, Seque
 import uuid
 
 from .._cli_save import CliSave, CliSaveWriter, prepare_cli_save, save_prefix
+from ..compaction import should_auto_compact
 from ..items import summarize_turn_usage
 from ..model import Model, ModelContextWindowError, SampleParams
 from .coldstart import BranchColdstartManager
@@ -317,6 +318,8 @@ def run_model_rollout(
     instructions: str = DEFAULT_REPLAY_INSTRUCTIONS,
     redact: Optional[Callable[[str], str]] = None,
     enable_coldstart: bool = True,
+    toolset: Optional[str] = None,
+    auto_compaction_context_tokens: Optional[int] = None,
     max_steps: Optional[int] = None,
     on_step: Optional[Callable[[Dict[str, Any]], None]] = None,
     save_path: Optional[Union[str, Path]] = None,
@@ -366,14 +369,34 @@ def run_model_rollout(
     with ReplayEnvironment(
         handle,
         enable_icron=True,
+        toolset=toolset,
         on_compact_request=(compact_requests.append if enable_coldstart else None),
         redact_output=redact,
     ) as env:
+        effective_instructions = instructions
+        if instructions == DEFAULT_REPLAY_INSTRUCTIONS and toolset is not None:
+            tool_names = [s.name for s in env.tool_specs]
+            if tool_names == ["icron"]:
+                effective_instructions = (
+                    "You are a software engineering assistant working in a local repository. "
+                    "Use the provided `icron` tool to run Python (including file I/O, `os`, and "
+                    "`subprocess`) to inspect files, make edits, and verify with tests."
+                )
+            elif tool_names:
+                listed = ", ".join(f"`{name}`" for name in tool_names)
+                effective_instructions = (
+                    "You are a software engineering assistant working in a local repository. "
+                    f"Use the provided tools ({listed}) to inspect files, make edits, and verify with tests."
+                )
+            else:
+                effective_instructions = (
+                    "You are a software engineering assistant. Answer using the provided conversation context."
+                )
         ctx = build_replay_context(
             eng.prompt_context(),
             model_name=str(resolved_model_name),
             tool_specs=env.tool_specs,
-            instructions=instructions,
+            instructions=effective_instructions,
             redact=redact,
         )
         if ctx is None:
@@ -420,6 +443,13 @@ def run_model_rollout(
 
             step_idx = 0
             while max_steps is None or step_idx < max_steps:
+                if (
+                    auto_compaction_context_tokens is not None
+                    and cs_mgr is not None
+                    and should_auto_compact(ctx, auto_compaction_context_tokens)
+                    and cs_mgr.compact(ctx, env.tool_specs, handle)
+                ):
+                    _flush_save(cs_mgr)
                 step_params = (
                     replace(params, seed=params.seed + step_idx)
                     if params.seed is not None

@@ -138,6 +138,7 @@ def hydrate_sandbox_workspace(
     *,
     hist_epoch: int = 0,
     ext_root: Optional[Path] = None,
+    hydrate_hint: str = "",
     note_provenance: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Set[str], List[Tuple[str, str]]]:
     """Materialize pinned git repo(s) + BaseVFS + CoWBranch into `tmp_root` with zero host mutation."""
@@ -145,6 +146,7 @@ def hydrate_sandbox_workspace(
     materialized: Set[str] = set()
     ext_rewrites: List[Tuple[str, str]] = []
     ws_root = Path(branch.base.workspace_root) if branch.base.workspace_root else None
+    scan_text = f"{cmd}\n{hydrate_hint}" if hydrate_hint else cmd
 
     if gb is not None:
         repos_to_hydrate: Set[str] = set()
@@ -154,8 +156,8 @@ def hydrate_sandbox_workspace(
             if rel_root == ".":
                 repos_to_hydrate.add(rel_root)
             elif (
-                rel_root in cmd
-                or str(pin.abs_root) in cmd
+                rel_root in scan_text
+                or str(pin.abs_root) in scan_text
                 or branch.cwd == rel_root
                 or branch.cwd.startswith(rel_root + "/")
                 or any(fp.startswith(rel_root + "/") for fp in branch.overlay)
@@ -184,7 +186,7 @@ def hydrate_sandbox_workspace(
 
     if branch.base.enable_host_disk_fallback and ws_root is not None:
         copied_count = 0
-        raw_tokens = set(re.findall(r"[A-Za-z0-9_./-]+", cmd))
+        raw_tokens = set(re.findall(r"[A-Za-z0-9_./-]+", scan_text))
         if branch.cwd:
             raw_tokens.add(branch.cwd)
         for tok in sorted(raw_tokens):
@@ -195,8 +197,15 @@ def hydrate_sandbox_workspace(
             cand = tok.strip("./")
             if not cand or branch.base.is_host_path_blocked(cand):
                 continue
+            if any(len(part) > 255 for part in cand.split("/")):
+                continue
             hp = ws_root / cand
-            if hp.is_file() and cand not in materialized:
+            try:
+                is_file = hp.is_file()
+                is_dir = False if is_file else hp.is_dir()
+            except OSError:
+                continue
+            if is_file and cand not in materialized:
                 try:
                     if hp.stat().st_size <= _MAX_NON_GIT_HYDRATE_BYTES:
                         dst = tmp_root / cand
@@ -212,7 +221,7 @@ def hydrate_sandbox_workspace(
                             note_provenance("host_disk_ro")
                 except OSError:
                     pass
-            elif hp.is_dir():
+            elif is_dir:
                 try:
                     for sub_p in hp.rglob("*"):
                         if copied_count >= _MAX_NON_GIT_HYDRATE_FILES:
@@ -370,6 +379,8 @@ def run_sandbox_subprocess(
     cur_epoch: int,
     timeout_sec: float,
     raw_workdir: str = "",
+    hydrate_hint: str = "",
+    stdin_text: Optional[str] = None,
     note_provenance: Optional[Callable[[str], None]] = None,
 ) -> Tuple[str, int, str, List[str], bool]:
     """Run `cmd` in an isolated hydrated temp workspace (with optional `bwrap`) and sync mutations back.
@@ -391,6 +402,7 @@ def run_sandbox_subprocess(
                 cmd,
                 hist_epoch=hist_epoch,
                 ext_root=ext_root,
+                hydrate_hint=hydrate_hint,
                 note_provenance=note_provenance,
             )
             if repro.pin_mtimes:
@@ -490,6 +502,7 @@ def run_sandbox_subprocess(
                     argv,
                     cwd=run_dir,
                     env=env,
+                    input=stdin_text,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
