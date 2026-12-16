@@ -990,8 +990,8 @@ def build_parser(description: str, *, allow_prompt_file: bool = False,
             "experimental: expand leading @path-or-uri tokens in user "
             "prompts; images become media message content and local "
             ".txt/.md files are pasted as text. In the CLI, with the "
-            "default tools, the model also gets a media tool that "
-            "attaches images to its own context in the same way; "
+            "default or codex toolset, the model also gets a media tool "
+            "that attaches images to its own context in the same way; "
             "launch-only (default: %(default)s)"
         ),
     )
@@ -1026,7 +1026,7 @@ def build_parser(description: str, *, allow_prompt_file: bool = False,
         help=(
             COMPACTION_MODE_HELP + "; tunable with /config compaction_mode "
             "(default: coldstart,warmpi:2; a session without exec_command "
-            "drops coldstart)"
+            "or icron drops coldstart)"
         ),
     )
     parser.add_argument(

@@ -99,8 +99,8 @@ def load_ui_plugin(*, api: Optional[str], default_tools: bool,
     for, so a UiPluginError, which says why it can't be used, stops the
     launch rather than the session going on without the tool."""
     if not default_tools:
-        raise UiPluginError(f"{OPTION} needs the default tools, which "
-                            "--enable-default-tools False turns off.")
+        raise UiPluginError(f"{OPTION} needs local tools, which are disabled "
+                            "(use --toolset default or --toolset codex).")
     if api not in MEDIA_APIS:
         raise UiPluginError(f"{OPTION}: --endpoint-api {api} takes no images; use codex, "
                             "responses, chat-completions, or messages.")

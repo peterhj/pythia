@@ -186,7 +186,7 @@ class InteractiveCliTests(unittest.IsolatedAsyncioTestCase):
 
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
         args = cli._build_parser().parse_args(
-            ["--resume=False", "--prompt", "hello", "--enable-default-tools=False"])
+            ["--resume=False", "--prompt", "hello", "--toolset=none"])
         await asyncio.wait_for(cli._run(_Model(path, answer), Environment(), terminal, args,
                                         path, lock=lock), timeout=10)
         self.assertEqual(seen, [("sampling", False)])
@@ -214,7 +214,7 @@ class RestartModelTests(unittest.TestCase):
                     seen.extend(indexed())
                     return _answer()
 
-                args = ["--headless", "--no-user-model-catalog", "--enable-default-tools=False",
+                args = ["--headless", "--no-user-model-catalog", "--toolset=none",
                         "--registry", str(registry), "--save", str(path), "--model", name,
                         "--prompt", "hello"]
                 with mock.patch.object(cli, "_build_model", return_value=_Model(path, answer)), \

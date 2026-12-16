@@ -1240,7 +1240,7 @@ class CatalogEntrypointTests(unittest.TestCase):
             stale_sidecar.write_text("not valid catalog provenance")
             with mock.patch.object(cli, "build_model", side_effect=model_factory), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                result = cli.main(["--headless", "--enable-default-tools", "false",
+                result = cli.main(["--headless", "--toolset", "none",
                                    "--model-catalog", str(path), "--model", "local-max",
                                    "--prompt", "hello", "--save", str(log)])
             self.assertEqual(result, 0)
@@ -1255,7 +1255,7 @@ class CatalogEntrypointTests(unittest.TestCase):
             with mock.patch.object(cli, "build_model", side_effect=model_factory), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 result = cli.main([
-                    "--headless", "--enable-default-tools", "false",
+                    "--headless", "--toolset", "none",
                     "--model-catalog", str(path), "--model", "local-max",
                     "--prompt", "hello", "--save", str(debug_log),
                     "--debug-save-model-binding",
@@ -1298,7 +1298,7 @@ class CatalogEntrypointTests(unittest.TestCase):
                             + 'extra_sample_params.thinking = {"type": "enabled", "budget_tokens": 1024}\n')
             with mock.patch.object(cli, "build_model", side_effect=model_factory), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                result = cli.main(["--headless", "--enable-default-tools", "false",
+                result = cli.main(["--headless", "--toolset", "none",
                                    "--model-catalog", str(path), "--model", "worker",
                                    "--extra-sample-params", '{"top_k": 5}',
                                    "--prompt", "hello", "--save", str(Path(directory) / "log.jsonl")])

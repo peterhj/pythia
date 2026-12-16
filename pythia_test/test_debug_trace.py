@@ -782,7 +782,7 @@ class CLITraceTests(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli.main(["--headless", "--cwd", str(self.root), "--save", str(self.save),
-                             "--enable-default-tools=False", *argv])
+                             "--toolset=none", *argv])
         return code, stderr.getvalue()
 
     def test_flag_is_off_by_default(self):

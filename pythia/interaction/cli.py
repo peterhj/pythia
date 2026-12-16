@@ -39,6 +39,7 @@ import textwrap
 import threading
 import time
 import uuid
+import warnings
 from typing import Callable
 from typing import Optional
 from typing import Sequence
@@ -180,6 +181,9 @@ from .hydrogen_google_search import HydrogenGoogleSearch
 from .hydrogen_google_search import HydrogenGoogleSearchConfig
 from .hydrogen_google_search import hydrogen_google_search_help
 from .hydrogen_google_search import prepare_hydrogen_google_search
+from .toolsets import TOOLSET_NAMES
+from .toolsets import resolve_toolset
+from .toolsets import toolset_argument
 from .ui_tool import TOOL_NAME as UI_TOOL_NAME
 from .ui_tool import UiPlugin
 from .ui_tool import UiTool
@@ -3978,7 +3982,7 @@ def _retry_hint(exc: Exception, turn_config) -> str:
 def _coldstart_unavailable(environment, args, path) -> Optional[str]:
     """Why this session can't run coldstart compaction, if it can't."""
     reason = coldstart_unavailable(environment.tool_specs, path)
-    if reason is not None and path is not None and not getattr(args, "enable_default_tools", True):
+    if reason is not None and path is not None and not resolve_toolset(args).local_tools:
         reason += ", and default model tools are disabled"
     return reason
 
@@ -4177,13 +4181,11 @@ def _startup_notices(state, args, save, config=None):
             f"{state.trace.response_path}; events: {state.trace.event_path} "
             "(append-only; sensitive payloads, headers, native/MCP data and possibly credentials)."
         )
-    if args.enable_default_tools:
+    has_local_tools = resolve_toolset(args).local_tools
+    if has_local_tools:
         state.notice(
             "Warning: exec_command runs without a sandbox; use a trusted model and workspace."
         )
-        if args.model_api == "claude-relay":
-            state.notice("Warning: Claude Relay host tools run as the Pythia user, "
-                         "outside the Claude sandbox.")
         if not args.enable_workspace:
             state.notice(
                 "Warning: workspace path restrictions are disabled; "
@@ -4193,9 +4195,12 @@ def _startup_notices(state, args, save, config=None):
     else:
         state.notice("Note: default model tools are disabled; user commands remain available."
                      if not state.headless else "Note: default model tools are disabled.")
+    if args.model_api == "claude-relay" and (has_local_tools or state.icron is not None):
+        state.notice("Warning: Claude Relay host tools run as the Pythia user, "
+                     "outside the Claude sandbox.")
     binding = getattr(args, "model_binding", None)
     if binding is not None and binding.endpoint.google_search:
-        state.notice(google_search_warning(local_tools=bool(args.enable_default_tools)))
+        state.notice(google_search_warning(local_tools=has_local_tools or state.icron is not None))
     if state.icron is not None:
         state.notice("icron: main can schedule work and run Python in this process, "
                      "unsandboxed, with the icron tool"
@@ -4213,7 +4218,7 @@ def _startup_notices(state, args, save, config=None):
     if state.icron is not None:
         hydrogen_search = state.icron.provided(HYDROGEN_GOOGLE_SEARCH_NAME)
         if hydrogen_search is not None:
-            state.notice(hydrogen_search.notice(local_tools=bool(args.enable_default_tools)))
+            state.notice(hydrogen_search.notice(local_tools=has_local_tools))
     if state.ui is not None:
         state.notice(state.ui.notice())
     dropped = None if config is None else config.coldstart_dropped
@@ -4487,6 +4492,29 @@ async def _run(
     return state.exit_code
 
 
+class _DeprecatedOption(argparse.Action):
+    """A deprecated CLI option that still sets its destination, with a FutureWarning."""
+
+    def __init__(self, option_strings, dest, *, message: str, **kwargs):
+        super().__init__(option_strings, dest, **kwargs)
+        self._message = message
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        del parser
+        # FutureWarning, not DeprecationWarning: Python shows it by default.
+        warnings.warn(self._message.format(option=option_string), FutureWarning)
+        setattr(namespace, self.dest, values)
+
+
+_DEPRECATED_DEFAULT_TOOLS_WARNING = (
+    "{option} is deprecated; use --toolset default or --toolset none."
+)
+_DEPRECATED_ICRON_WARNING = (
+    "{option} is deprecated; use --toolset default, --toolset codex "
+    "(alias for codex-classic), --toolset icron, or --toolset none."
+)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = build_parser(
         "Interactive POSIX shell or headless task using Pythia's caller-owned interaction API.",
@@ -4581,18 +4609,34 @@ def _build_parser() -> argparse.ArgumentParser:
               "--resume with --instructions and an existing save. A bare flag "
               "means True (default: %(default)s)"),
     )
-    parser.add_argument(
+    toolset_group = parser.add_mutually_exclusive_group()
+    toolset_group.add_argument(
+        "--toolset",
+        default=None,
+        type=toolset_argument,
+        metavar="{" + ",".join(TOOLSET_NAMES) + "}",
+        help=(
+            "built-in model toolset: default (exec_command, write_stdin, apply_patch, "
+            "update_plan, and icron), codex-classic (alias: codex; only exec_command, "
+            "write_stdin, apply_patch, and update_plan, without icron), icron (only "
+            "icron, without the local shell/patch/plan tools), or none (no built-in "
+            "model tools; user commands remain available). Launch-only: repeat when "
+            "resuming (default: default)"
+        ),
+    )
+    toolset_group.add_argument(
         "--enable-default-tools",
         nargs="?",
         const=True,
-        default=True,
+        default=None,
         type=_boolean_argument,
+        action=_DeprecatedOption,
+        message=_DEPRECATED_DEFAULT_TOOLS_WARNING,
         metavar="{False,True}",
         help=(
-            "enable default model tools (exec_command, write_stdin, apply_patch, "
-            "update_plan); user commands remain available when False. "
-            "Launch-only: repeat when resuming. A bare flag means True "
-            "(default: %(default)s)"
+            "deprecated: use --toolset default (True) or --toolset none (False). "
+            "Mutually exclusive with --toolset; launch-only: repeat when resuming. "
+            "A bare flag means True"
         ),
     )
     parser.add_argument(
@@ -4658,21 +4702,26 @@ def _build_parser() -> argparse.ArgumentParser:
         const=True,
         default=None,
         type=_boolean_argument,
+        action=_DeprecatedOption,
+        message=_DEPRECATED_ICRON_WARNING,
         metavar="{False,True}",
         help=(
-            "run icron, an in-process scheduler. The model gets the icron tool, which "
-            "schedules wake-ups and runs Python in this process, unsandboxed; /cron (or "
-            "/icron) schedules your messages and lists jobs"
+            "deprecated: use --toolset default or --toolset icron (with icron), or "
+            "--toolset codex / codex-classic / none (without icron). When set, "
+            "overrides icron (the in-process scheduler and unsandboxed Python tool; "
+            "/cron or /icron schedules your messages and lists jobs"
             + (", and /py runs your code" if _PY_ENABLED else "")
-            + ". Jobs and Python state live only in memory. Launch-only: repeat when "
+            + "; jobs and Python state live only in memory). Launch-only: repeat when "
             "resuming. A bare flag means True; --enable-experimental-icron, its name "
-            "while experimental, is an alias (default: True, but False with "
-            "--enable-default-tools False)"
+            "while experimental, is an alias (default: True with --toolset default / "
+            "icron, False with --toolset codex-classic / codex / none)"
         ),
     )
     parser.add_argument(  # --enable-icron's name while it was experimental
         "--enable-experimental-icron", dest="enable_icron", nargs="?", const=True,
-        default=argparse.SUPPRESS, type=_boolean_argument, help=argparse.SUPPRESS,
+        default=argparse.SUPPRESS, type=_boolean_argument,
+        action=_DeprecatedOption, message=_DEPRECATED_ICRON_WARNING,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(  # gone, and ignored (_ICRON_TIMING_GONE)
         "--icron-timing", choices=("turn", "clock"), default=argparse.SUPPRESS,
@@ -4690,10 +4739,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "gemini-4-hydrogen web-search helper backed by Google Search grounding, "
             "so the main session can search the web without enabling "
             "--endpoint-google-search on the main model (which invalidates Gemini "
-            "prefix caching every UTC minute). Requires icron (--enable-icron) and "
+            "prefix caching every UTC minute). Requires icron (included in --toolset "
+            "default and --toolset icron; not enabled by --toolset codex / none) and "
             "Gemini credentials (GEMINI_API_KEY, or gemini-4-hydrogen's configured "
-            "catalog auth). Untrusted web results and per-query search billing "
-            "apply. Launch-only: repeat when resuming. A bare flag means True "
+            "catalog auth). Untrusted web results and per-query search billing apply. "
+            "Launch-only: repeat when resuming. A bare flag means True "
             "(default: %(default)s)"
         ),
     )
@@ -4710,9 +4760,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "--enable-experimental-ui-plugin` builds and installs, and give the model the ui "
             "tool. Its screenshot() attaches an image of a display to the model's context, as "
             "the media tool attaches images; a screenshot shows whatever the display shows, "
-            "and goes to the model provider. It needs the default tools and an API that takes "
-            "images, and the launch stops if the plugin can't be used. Launch-only: repeat "
-            "when resuming. A bare flag means True (default: %(default)s)"
+            "and goes to the model provider. It needs local tools and an API that takes "
+            "images (--toolset default or codex), and the launch stops if the plugin can't "
+            "be used. Launch-only: repeat when resuming. A bare flag means True "
+            "(default: %(default)s)"
         ),
     )
     parser.add_argument(
@@ -4736,10 +4787,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _icron_enabled(args: argparse.Namespace) -> bool:
-    """--enable-icron, which is on by default unless the default tools are
-    off: icron's exec runs the model's code, as exec_command runs its commands,
-    so a session without those tools gets icron only when it asks."""
-    return args.enable_default_tools if args.enable_icron is None else args.enable_icron
+    """Whether icron runs for this session.
+
+    Follows the active toolset (True for default and icron, False for
+    codex-classic / codex and none) unless the deprecated --enable-icron overrides it."""
+    toolset = resolve_toolset(args)
+    return toolset.icron if args.enable_icron is None else args.enable_icron
 
 
 def _add_wiki(icron: Icron, args: argparse.Namespace) -> None:
@@ -4756,9 +4809,9 @@ def _add_wiki(icron: Icron, args: argparse.Namespace) -> None:
 def _media_tool(args: argparse.Namespace, cwd: Path,
                 outbox: Optional[Outbox] = None) -> Optional[MediaTool]:
     """The experimental media tool, which comes with --enable-experimental-media
-    when the default tools are on and the API takes images (MEDIA_APIS). It
+    when local tools are enabled and the API takes images (MEDIA_APIS). It
     queues in ``outbox``, which the ui tool shares, or in one of its own."""
-    if not (args.enable_experimental_media and args.enable_default_tools
+    if not (args.enable_experimental_media and resolve_toolset(args).local_tools
             and args.model_api in MEDIA_APIS):
         return None
     return MediaTool(cwd=cwd, api=args.model_api, outbox=outbox)
@@ -4770,7 +4823,7 @@ def _ui_plugin(args: argparse.Namespace) -> Optional[UiPlugin]:
     (UiPluginError)."""
     if not args.enable_experimental_ui_plugin:
         return None
-    return load_ui_plugin(api=args.model_api, default_tools=args.enable_default_tools)
+    return load_ui_plugin(api=args.model_api, default_tools=resolve_toolset(args).local_tools)
 
 
 def _hydrogen_google_search_config(
@@ -4840,6 +4893,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # prompt and the instructions already.
             args.resume, args.prompt, args.prompt_file, args.instructions = True, None, None, None
         args = prepare_namespace(args, catalog)
+        toolset = resolve_toolset(args)
+        args.toolset = toolset.name
+        args.enable_default_tools = toolset.local_tools
         # Before the save: a tool-approval timer without what it applies to,
         # or a plugin that was asked for and can't be used, ends the launch
         # here. A reboot's start check loads the plugin too, so that one that
@@ -4925,7 +4981,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         environment_manager = (
             DefaultEnvironment(cwd=cwd, enable_workspace=args.enable_workspace,
                                **({"extra_tools": tools} if tools else {}))
-            if args.enable_default_tools else nullcontext(Environment(tools))
+            if toolset.local_tools else nullcontext(Environment(tools))
         )
         with environment_manager as environment:
             if args.headless:

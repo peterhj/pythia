@@ -541,7 +541,7 @@ class CLITests(_ControllerTestCase):
                 terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
                 model = _Model(self.path, _answer("## Done\n**ok**"))
                 self.assertEqual(await self._run(model, terminal, [
-                    "--resume=False", "--prompt", "go", "--enable-default-tools=False", *argv,
+                    "--resume=False", "--prompt", "go", "--toolset=none", *argv,
                 ]), 0)
                 [answer] = [item for item in terminal.items if item.label == "assistant"]
                 self.assertEqual(answer.is_markdown, marked)
@@ -565,7 +565,7 @@ class CLITests(_ControllerTestCase):
         terminal = _Terminal(frame)
         model = _Model(self.path, _answer("**first**"), _answer("**second**"))
         self.assertEqual(await self._run(model, terminal, [
-            "--resume=False", "--prompt", "one", "--enable-default-tools=False",
+            "--resume=False", "--prompt", "one", "--toolset=none",
         ]), 0)
         answers = [(item.text, item.is_markdown) for item in terminal.items
                    if item.label == "assistant"]

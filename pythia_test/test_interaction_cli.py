@@ -14,6 +14,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
+import warnings
 from pythia_test.interaction_helpers import full_log, patch_compaction, patch_saves, real_save
 from pythia_test.interaction_helpers import remove_cli_save, seed_cli_save
 from unittest import mock
@@ -213,7 +214,8 @@ for module in (cli, demo):
             demo_args = vars(demo._build_parser().parse_args(argv))
             self.assertFalse(demo_args.pop("experimental_user_message_injection"))
             cli_args = vars(cli._build_parser().parse_args(argv))
-            self.assertTrue(cli_args.pop("enable_default_tools"))
+            self.assertIsNone(cli_args.pop("toolset"))
+            self.assertIsNone(cli_args.pop("enable_default_tools"))
             self.assertFalse(cli_args.pop("headless"))
             self.assertFalse(cli_args.pop("require_tool_approval"))
             self.assertFalse(cli_args.pop("debug_trace"))
@@ -309,8 +311,6 @@ for module in (cli, demo):
         )
         for frontend in (cli, demo):
             options = ("enable-auto-compaction", "enable-workspace")
-            if frontend is cli:
-                options += ("enable-default-tools",)
             for option in options:
                 attribute = option.replace("-", "_")
                 for suffix, expected in cases:
@@ -325,6 +325,17 @@ for module in (cli, demo):
                     ):
                         args = frontend._build_parser().parse_args(argv)
                         self.assertIs(getattr(args, attribute), expected)
+        for suffix, expected in cases:
+            argv = tuple(
+                value.replace("enable-workspace", "enable-default-tools")
+                for value in suffix
+            )
+            with self.subTest(option="enable-default-tools", argv=argv), \
+                    warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                args = cli._build_parser().parse_args(argv)
+            self.assertIs(args.enable_default_tools, None if not argv else expected)
+            self.assertEqual(bool(caught), bool(argv))
 
     def test_enable_arguments_reject_other_boolean_spellings(self):
         for frontend in (cli, demo):
@@ -459,7 +470,7 @@ for module in (cli, demo):
                     mock.patch.object(cli, "_run", new_callable=mock.AsyncMock, return_value=0) as run:
                 self.assertEqual(cli.main([
                     "--save", str(Path(tmpdir) / "session.jsonl"),
-                    "--enable-default-tools=False",
+                    "--toolset=none",
                 ]), 0)
         default.assert_not_called()
         run.assert_awaited_once()
@@ -478,6 +489,7 @@ for module in (cli, demo):
         self.assertIn("--prompt", result.stdout)
         self.assertIn("--save PREFIX", result.stdout)
         self.assertIn("--auto-migrate-save", result.stdout)
+        self.assertIn("--toolset", result.stdout)
         self.assertIn("--enable-default-tools", result.stdout)
         self.assertIn("--require-tool-approval", result.stdout)
         self.assertIn("--headless", result.stdout)
@@ -661,7 +673,7 @@ class CLIDisabledToolsTests(_ControllerTestCase):
         model = _Model(self.path, ModelSample(calls), _answer())
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
         self.assertEqual(await self._run(model, terminal, [
-            "--enable-default-tools=False", "--enable-workspace=False", "--prompt", "hello",
+            "--toolset=none", "--enable-workspace=False", "--prompt", "hello",
         ]), 0)
         self.assertTrue(all(tools == () for _, tools, _ in model.calls))
         saved = load_interaction_save(self.path)
@@ -689,7 +701,7 @@ class CLIDisabledToolsTests(_ControllerTestCase):
         environment = Environment()
         with mock.patch.object(environment, "execute_tool_calls") as execute:
             self.assertEqual(await self._run(model, terminal, [
-                "--enable-default-tools=False", "--resume", "--prompt", "continue",
+                "--toolset=none", "--resume", "--prompt", "continue",
             ], environment), 0)
         execute.assert_not_called()
         saved = load_interaction_save(self.path)
@@ -721,7 +733,7 @@ class CLIDisabledToolsTests(_ControllerTestCase):
         ))
         with patch_compaction(cli, "create_default_compactor", return_value=compactor):
             self.assertEqual(await self._run(model, terminal, [
-                "--enable-default-tools=False", "--resume", "--prompt", "continue",
+                "--toolset=none", "--resume", "--prompt", "continue",
                 "--auto-compaction-context-tokens", "100",
             ]), 0)
         self.assertEqual(compactor.compact.call_count, 2)  # automatic, then /compact
@@ -738,6 +750,7 @@ class CLIDisabledToolsTests(_ControllerTestCase):
         config = json.loads(shown[0].removeprefix("[cli] config:\n"))
         self.assertEqual(config["max_output_tokens"], 17)
         self.assertNotIn("enable_default_tools", config)
+        self.assertNotIn("toolset", config)
 
 
 class CLIControllerTests(_ControllerTestCase):
@@ -762,7 +775,7 @@ class CLIControllerTests(_ControllerTestCase):
         )
         with patch_compaction(cli, "create_default_compactor", return_value=compactor):
             self.assertEqual(await self._run(model, terminal, [
-                "--enable-default-tools=False", "--resume",
+                "--toolset=none", "--resume",
                 "--auto-compaction-context-tokens", "100", "--prompt", "continue",
             ]), 0)
         self.assertEqual(compactor.compact.call_count, 1)

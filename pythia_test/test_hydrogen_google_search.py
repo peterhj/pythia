@@ -473,7 +473,7 @@ class CLIIntegrationTests(unittest.TestCase):
                     rc = cli.main([
                         "--model", "gemini-4-carbon-high",
                         "--save", str(save),
-                        "--enable-icron", "False",
+                        "--toolset", "codex",
                         OPTION,
                         "--rebooted=check",
                     ])

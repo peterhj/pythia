@@ -1481,9 +1481,9 @@ COLDSTART_POINTER_PREFIX = (
 # Pointers began so until October 17, when they had no summary file.
 _LEGACY_COLDSTART_POINTER_PREFIX = "This conversation was compacted without a summary."
 COLDSTART_USER_MESSAGE_CHARS = 2_000
-# The tool that reads the log. On Claude Relay the model calls it by its native
-# name, mcp__pythia__exec_command, so the pointer names no tool.
-_COLDSTART_READER = "exec_command"
+# Tools that can read the saved log and update the summary. On Claude Relay the
+# model calls them by their native MCP names, so the pointer names no tool.
+_COLDSTART_READERS = frozenset(("exec_command", "icron"))
 _COLDSTART_LOG_FORMAT = (
     'Each line is a JSON item with a "type", such as "message" ("role", '
     '"content"), "tool_call" ("name", "arguments_json"), "tool_result" '
@@ -1801,14 +1801,14 @@ def compaction_log(path, environment=None, *, source=None,
 def coldstart_unavailable(tool_specs: Iterable[object], log_path) -> Optional[str]:
     """Why coldstart compaction can't run with these tools and save, or None.
 
-    It needs a save for its pointer to name, and ``exec_command`` among the
-    tools to read it. Frontends check this once per role at launch: a role's
-    tools and save don't change while it runs.
+    It needs a save for its pointer to name, and ``exec_command`` or ``icron``
+    among the tools to read it. Frontends check this once per role at launch:
+    a role's tools and save don't change while it runs.
     """
     if log_path is None:
         return "coldstart compaction needs a save to point to"
-    if not any(getattr(spec, "name", None) == _COLDSTART_READER for spec in tool_specs):
-        return "coldstart compaction needs exec_command to read the saved log"
+    if not any(getattr(spec, "name", None) in _COLDSTART_READERS for spec in tool_specs):
+        return "coldstart compaction needs exec_command or icron to read the saved log"
     return None
 
 
@@ -1882,9 +1882,9 @@ class ColdstartCompactor:
     what it needs from the log, then, before it continues, to update the
     summary to cover lines 1 to N, and to pick up where the log leaves off.
     The summary's first line says what it covers, so a skipped update only
-    means more to read next time. It needs ``exec_command`` among
-    ``tools``. Before it installs the pointer, it checks that the save holds
-    the context (``CompactionLog.check``), and raises ``CompactionLogError``
+    means more to read next time. It needs ``exec_command`` or ``icron``
+    among ``tools``. Before it installs the pointer, it checks that
+    the save holds the context (``CompactionLog.check``), and raises ``CompactionLogError``
     if not, so a sequence moves on to its next method; likewise when the
     summary can't be read or created (``CompactionLog.prepare_summary``). A
     summary moved aside is recorded as ``recovery`` ``summary_moved_aside``.

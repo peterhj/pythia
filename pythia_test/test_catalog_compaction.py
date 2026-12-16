@@ -417,7 +417,7 @@ class CLITests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "interaction.jsonl"
             terminal = _Terminal(("/config.json compaction_mode", "/quit"))
-            args = prepared(registry, "--model", "local", "--enable-default-tools=False")
+            args = prepared(registry, "--model", "local", "--toolset=none")
             await asyncio.wait_for(cli._run(_Model(), Environment(), terminal, args, path), 4)
         texts = [item.text for item in terminal.items]
         self.assertFalse([text for text in texts if "this session compacts with" in text], texts)

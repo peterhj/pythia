@@ -908,7 +908,7 @@ class ModelTests(unittest.TestCase):
         path = self.root / 'conversation.jsonl'
         env = {**os.environ, 'HOME': str(self.root)}
         result = subprocess.run(['/usr/bin/python3', '-m', 'pythia.interaction.cli', *self.launch_options(),
-                                 '--headless', '--prompt', 'text-only', '--enable-default-tools', 'False',
+                                 '--headless', '--prompt', 'text-only', '--toolset', 'none',
                                  '--save', str(path), '--resume', 'False', '--cwd', str(self.root)],
                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -981,7 +981,7 @@ class ModelTests(unittest.TestCase):
         save = self.root / 'interrupted.jsonl'
         with subprocess.Popen(['/usr/bin/python3', '-m', 'pythia.interaction.cli', *self.launch_options(),
                                '--claude-relay-generation-timeout', '60', '--headless', '--prompt', 'park',
-                               '--enable-default-tools', 'False', '--save', str(save), '--resume', 'False'],
+                               '--toolset', 'none', '--save', str(save), '--resume', 'False'],
                               cwd=ROOT, env={**os.environ, 'HOME': str(self.root)},
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:

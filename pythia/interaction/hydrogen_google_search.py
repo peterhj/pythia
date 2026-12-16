@@ -359,7 +359,7 @@ def prepare_hydrogen_google_search(
     """
     if not icron_enabled:
         raise HydrogenGoogleSearchError(
-            f"{OPTION} requires icron (--enable-icron)."
+            f"{OPTION} requires icron (included in --toolset default or --toolset icron)."
         )
     _validate_thinking_level(default_thinking_level)
     active_catalog = BUILTIN_MODEL_CATALOG if catalog is None else catalog

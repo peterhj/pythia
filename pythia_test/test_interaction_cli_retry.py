@@ -273,7 +273,7 @@ class AutomaticRetryTests(_ControllerTestCase):
                 terminal.key("c-d")
         terminal = _Terminal(frame)
         self.assertEqual(await self._run(model, terminal, [
-            "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+            "--resume=False", "--prompt", "original", "--toolset=none",
         ]), 0)
         self.assertEqual(len(model.calls), 2)
         # The status shows how many of the sample's attempts failed, of all.
@@ -296,7 +296,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(retry_then_quit())
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
                 "--endpoint-error-retries", "2",
             ]), 1)  # the sticky failure exit status
         self.assertEqual(len(model.calls), 4)  # three attempts, then the /retry
@@ -330,7 +330,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(frame)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
                 "--endpoint-rate-limit-error-retries", "2",
             ]), 1)
         self.assertEqual(len(model.calls), 4)  # three attempts, then one after /retry
@@ -355,7 +355,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
                 "--endpoint-rate-limit-error-retries", "unbounded",
             ]), 0)
         error = "[cli] ModelRateLimitError: Chat Completions HTTP 429: slow down"
@@ -376,7 +376,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "failed" else None)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
                 "--endpoint-rate-limit-error-retries", "4",
             ]), 1)
         error = "[cli] ModelRateLimitError: Chat Completions HTTP 429: slow down"
@@ -405,7 +405,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(frame)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (30,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
             ]), 1)
         self.assertEqual(len(model.calls), 1)
         shown = [item.text for item in terminal.items]
@@ -446,7 +446,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(frame)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
             ]), 1)
         self.assertEqual(len(model.calls), 2)
         # The retried attempt's status keeps the retry's count.
@@ -471,7 +471,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(frame)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
             ]), 1)
         self.assertEqual(len(model.calls), 2)  # nothing after the cancelled attempt
         shown = [item.text for item in terminal.items]
@@ -493,7 +493,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
             ]), 0)
         self.assertEqual(len(model.calls), 2)
         shown = [item.text for item in terminal.items]
@@ -515,7 +515,7 @@ class AutomaticRetryTests(_ControllerTestCase):
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             self.assertEqual(await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
             ]), 0)
         self.assertEqual(len(opener.calls), 2)
         shown = [item.text for item in terminal.items]
@@ -573,7 +573,7 @@ class QueueAfterFailureTests(_ControllerTestCase):
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)), \
                 patch_compaction(cli, "create_default_compactor", return_value=compactor):
             await self._run(model, terminal, [
-                "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                "--resume=False", "--prompt", "original", "--toolset=none",
             ])
         self.assertEqual(step, 3)
         return model, terminal, compactor
@@ -639,7 +639,7 @@ class QueueAfterFailureTests(_ControllerTestCase):
         try:
             with patch_compaction(cli, "create_default_compactor", return_value=compactor):
                 await self._run(model, terminal, ["--resume=False", "--prompt", "hello",
-                                                  "--enable-default-tools=False"])
+                                                  "--toolset=none"])
         finally:
             release.set()
         self.assertEqual(step, 3)
@@ -667,7 +667,7 @@ class RetryControllerTests(_ControllerTestCase):
                 with mock.patch.object(cli, "build_model") as build:
                     # No automatic retries: an empty answer would have them.
                     self.assertEqual(await self._run(model, terminal, [
-                        "--resume=False", "--prompt", "original", "--enable-default-tools=False",
+                        "--resume=False", "--prompt", "original", "--toolset=none",
                         "--endpoint-error-retries", "0",
                     ]), 1)  # Existing sticky failure exit status is unchanged.
                 build.assert_not_called()
@@ -701,7 +701,7 @@ class RetryControllerTests(_ControllerTestCase):
         terminal = _Terminal(lambda t, e, s: t.submit(commands.popleft())
                              if s in {"failed", "idle"} and commands else None)
         self.assertEqual(await self._run(model, terminal, [
-            "--prompt", "hello", "--enable-default-tools=False",
+            "--prompt", "hello", "--toolset=none",
         ]), 1)
         shown = [item.text for item in terminal.items]
         hint = TIMEOUT_HINT.format(DEFAULT_REQUEST_TIMEOUT_SECONDS)
@@ -717,7 +717,7 @@ class RetryControllerTests(_ControllerTestCase):
         model = _Model(self.path, ModelTimeoutError("generation wait exceeded"))
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "failed" else None)
         self.assertEqual(await self._run(model, terminal, [
-            "--prompt", "hello", "--enable-default-tools=False",
+            "--prompt", "hello", "--toolset=none",
             "--endpoint-api", "claude-relay", "--model", "native-model",
         ]), 1)
         shown = [item.text for item in terminal.items]
@@ -783,7 +783,7 @@ class RetryControllerTests(_ControllerTestCase):
                 patch_compaction(cli, "create_default_compactor", return_value=compactor):
             self.assertEqual(await self._run(model, terminal, [
                 "--prompt", "hello", "--endpoint-api", "codex", "--model", "test",
-                "--endpoint-auth-file", str(auth), "--enable-default-tools=False",
+                "--endpoint-auth-file", str(auth), "--toolset=none",
             ]), 1)
         login.assert_called_once()
         build.assert_called_once()  # /login activation only; retry reuses it.

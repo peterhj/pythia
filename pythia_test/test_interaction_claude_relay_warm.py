@@ -339,7 +339,7 @@ class WarmTurnTests(WarmTests):
     def test_the_cli_closes_its_kept_process_when_it_exits(self):
         path = self.root / 'conversation.jsonl'
         result = subprocess.run(['/usr/bin/python3', '-m', 'pythia.interaction.cli', *fixtures.ModelTests.launch_options(self),
-                                 '--headless', '--prompt', 'text-only', '--enable-default-tools', 'False',
+                                 '--headless', '--prompt', 'text-only', '--toolset', 'none',
                                  '--save', str(path), '--resume', 'False', '--cwd', str(self.root)],
                                 cwd=fixtures.ROOT, env={**os.environ, 'HOME': str(self.root)},
                                 capture_output=True, text=True, timeout=15)
@@ -554,8 +554,7 @@ class ParkedYieldTests(WarmTests):
         path = self.root / 'conversation.jsonl'
         result = subprocess.run(['/usr/bin/python3', '-m', 'pythia.interaction.cli',
                                  *fixtures.ModelTests.launch_options(self), '--headless',
-                                 '--enable-experimental-icron', '--prompt', 'icron-yield',
-                                 '--enable-default-tools', 'False', '--debug-trace',
+                                 '--toolset', 'icron', '--prompt', 'icron-yield', '--debug-trace',
                                  '--save', str(path), '--resume', 'False', '--cwd', str(self.root)],
                                 cwd=fixtures.ROOT, env={**os.environ, 'HOME': str(self.root)},
                                 capture_output=True, text=True, timeout=30)

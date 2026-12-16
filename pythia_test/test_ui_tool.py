@@ -150,8 +150,8 @@ class LoadTests(_Case):
             return str(caught.exception)
 
         self.assertEqual(refusal(default_tools=False),
-                         f"{_OPTION} needs the default tools, which --enable-default-tools "
-                         "False turns off.")
+                         f"{_OPTION} needs local tools, which are disabled "
+                         "(use --toolset default or --toolset codex).")
         self.assertEqual(refusal(api="claude-relay"),
                          f"{_OPTION}: --endpoint-api claude-relay takes no images; use codex, "
                          "responses, chat-completions, or messages.")

@@ -954,7 +954,7 @@ class GeminiOAuthIntegrationTests(unittest.TestCase):
                 "--model", "gemini-4-hydrogen-plan",
                 "--endpoint-auth-file", str(auth_file),
                 "--save", str(save_file),
-                "--enable-default-tools", "False",
+                "--toolset", "none",
             ]
             # Unconfigured client ID -> CLI fails immediately with exit code 1 and names env var.
             stderr_unconf = io.StringIO()

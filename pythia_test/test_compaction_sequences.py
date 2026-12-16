@@ -48,7 +48,7 @@ from pythia_test.interaction_helpers import full_log
 
 EXEC = ToolSpec("exec_command", "Run a command.", {"type": "object"})
 TOOLS = (EXEC,)
-NO_EXEC = ("coldstart compaction needs exec_command to read the saved log")
+NO_EXEC = ("coldstart compaction needs exec_command or icron to read the saved log")
 # The summary template that coldstart writes, after its first line: pi's sections.
 SECTIONS = (
     "## Goal\n"
@@ -1025,19 +1025,20 @@ class CLITests(unittest.IsolatedAsyncioTestCase):
     async def test_a_session_without_exec_command_drops_coldstart_and_refuses_it(self):
         texts, saved = await self.run_cli(
             _Model(), ["/config compaction_mode coldstart", "/config.json compaction_mode"],
-            ["--enable-default-tools=False", "--compaction-mode", "legacydefault:2,coldstart"],
+            ["--toolset=none", "--compaction-mode", "legacydefault:2,coldstart"],
             Environment())
         self.assertIn(
             "[cli] Note: this session compacts with pi:2, not compaction_mode "
-            "legacydefault:2,coldstart (--compaction-mode): coldstart compaction needs exec_command "
-            "to read the saved log, and default model tools are disabled.", texts)
+            "legacydefault:2,coldstart (--compaction-mode): coldstart compaction needs "
+            "exec_command or icron to read the saved log, and default model tools are disabled.",
+            texts)
         # The change is recorded, as refused; the read answers with a notice.
         [refused] = self.user_results(saved)
         self.assertFalse(refused.success)
         self.assertEqual(refused.output, (
             "compaction_mode can't include coldstart in this session: coldstart compaction "
-            "needs exec_command to read the saved log, and default model tools are disabled. "
-            "It stays pi:2."))
+            "needs exec_command or icron to read the saved log, and default model tools are "
+            "disabled. It stays pi:2."))
         [shown] = [text for text in texts if text.startswith("[cli] config:\n")]
         self.assertEqual(json.loads(shown.removeprefix("[cli] config:\n")),
                          {"__init__": {"compaction_mode": "pi:2"}, "compaction_mode": "pi:2"})
@@ -1194,8 +1195,8 @@ class AutoTests(unittest.TestCase):
         # The watcher, on main's value, drops coldstart silently.
         self.assertEqual(self.notices(texts), [
             "Note: #1 (main) compacts with pi:2, not compaction_mode legacydefault:2,coldstart "
-            "(command line): coldstart compaction needs exec_command to read the saved log, "
-            "and default model tools are disabled."])
+            "(command line): coldstart compaction needs exec_command or icron to read the "
+            "saved log, and default model tools are disabled."])
         saved = json.loads((self.temp / "run" / "config.json").read_text())
         self.assertEqual(saved["main"]["compaction_mode"], "legacydefault:2,coldstart")
         self.assertEqual(self.notices(self.start(resolve_config(
@@ -1208,8 +1209,8 @@ class AutoTests(unittest.TestCase):
         settings = resolve_config(path, overrides={"cwd": str(self.temp)}, roles=(1, -1))
         self.assertEqual(settings.mode_sources, {1: None, -1: "config file"})
         note = ("Note: #-1 (watcher) compacts with warmpi:2, not compaction_mode coldstart ({}): "
-                "coldstart compaction needs exec_command to read the saved log, and the "
-                "watcher's only tools are read_context and resume.")
+                "coldstart compaction needs exec_command or icron to read the saved log, and "
+                "the watcher's only tools are read_context and resume.")
         self.assertEqual(self.notices(self.start(settings)), [note.format("config file")])
         # Resumed without the file, the value is the watcher's own saved entry.
         saved = json.loads((self.temp / "run" / "config.json").read_text())

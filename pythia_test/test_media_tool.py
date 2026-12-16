@@ -291,8 +291,15 @@ class GatingTests(unittest.TestCase):
         self.assertIsNone(self.media_tool("--endpoint-api", "messages"))
         self.assertIsNone(self.media_tool("--enable-experimental-media",
                                           "--endpoint-api", "claude-relay"))
+        self.assertIsInstance(self.media_tool("--enable-experimental-media", "--endpoint-api",
+                                              "messages", "--toolset", "codex"), MediaTool)
         self.assertIsNone(self.media_tool("--enable-experimental-media", "--endpoint-api",
-                                          "messages", "--enable-default-tools", "False"))
+                                          "messages", "--toolset", "icron"))
+        self.assertIsNone(self.media_tool("--enable-experimental-media", "--endpoint-api",
+                                          "messages", "--toolset", "none"))
+        with self.assertWarns(FutureWarning):
+            self.assertIsNone(self.media_tool("--enable-experimental-media", "--endpoint-api",
+                                              "messages", "--enable-default-tools", "False"))
 
     def test_approval_covers_it_in_exec_mode_too(self):
         self.assertTrue(cli._requires_approval(True, "media"))

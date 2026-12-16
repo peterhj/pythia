@@ -164,7 +164,7 @@ class HeadlessCLITests(unittest.TestCase):
 
         with mock.patch.object(kernel, "AUTO_RETRY_DELAYS_SECONDS", (0,)):
             code, _, _, stderr = self.run_main(
-                ["--prompt", "hello", "--enable-default-tools=False"], rejected, answer)
+                ["--prompt", "hello", "--toolset=none"], rejected, answer)
         self.assertEqual(code, 0, stderr)
         self.assertEqual(seen, [("sampling", False), ("sampling", True)])
         self.assertIsNone(holder(private))
@@ -230,7 +230,7 @@ class HeadlessCLITests(unittest.TestCase):
             return model
 
         code, _, _, stderr = self.run_main(
-            ["--prompt-file", str(source), "--enable-default-tools=False"], factory=factory,
+            ["--prompt-file", str(source), "--toolset=none"], factory=factory,
         )
         self.assertEqual(code, 0, stderr)
         self.assertEqual(model.calls[0][1], ())
@@ -312,7 +312,7 @@ class HeadlessCLITests(unittest.TestCase):
                 mock.patch.object(cli, "build_model", return_value=model), \
                 mock.patch.object(cli, "PosixTerminal", return_value=terminal):
             self.assertEqual(cli.main([
-                "--prompt-file", str(source), "--save", str(self.path), "--enable-default-tools=False",
+                "--prompt-file", str(source), "--save", str(self.path), "--toolset=none",
             ]), 0)
         self.assertEqual(terminal.frames[0][0].text, text.rstrip())
         self.assertEqual(len(model.calls), 1)

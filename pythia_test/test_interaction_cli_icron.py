@@ -153,22 +153,26 @@ def _exit(terminal):
 
 class LaunchTests(unittest.TestCase):
     def test_icron_is_on_by_default_unless_the_default_tools_are_off(self):
-        cases = [  # (options, whether the model gets icron's tool)
-            ([], True),
-            (["--enable-icron"], True),
-            (["--enable-icron", "False"], False),
-            (["--enable-icron=False"], False),
-            # Its name while it was experimental is an alias, with no warning.
-            (["--enable-experimental-icron"], True),
-            (["--enable-experimental-icron", "False"], False),
-            (["--enable-experimental-icron=False", "--enable-icron"], True),
-            # Like exec_command, icron's exec runs the model's code: without the
-            # default tools, a session gets icron only when it asks.
-            (["--enable-default-tools", "False"], False),
-            (["--enable-default-tools", "False", "--enable-icron"], True),
-            (["--enable-default-tools", "False", "--enable-experimental-icron"], True),
+        cases = [  # (options, whether the model gets icron's tool, expects deprecation warning)
+            ([], True, False),
+            (["--toolset", "default"], True, False),
+            (["--toolset", "codex"], False, False),
+            (["--toolset", "codex-classic"], False, False),
+            (["--toolset", "icron"], True, False),
+            (["--toolset", "none"], False, False),
+            (["--enable-icron"], True, True),
+            (["--enable-icron", "False"], False, True),
+            (["--enable-icron=False"], False, True),
+            # Its name while it was experimental is a deprecated alias too.
+            (["--enable-experimental-icron"], True, True),
+            (["--enable-experimental-icron", "False"], False, True),
+            (["--enable-experimental-icron=False", "--enable-icron"], True, True),
+            # Deprecated --enable-default-tools False still turns off icron unless asked.
+            (["--enable-default-tools", "False"], False, True),
+            (["--enable-default-tools", "False", "--enable-icron"], True, True),
+            (["--enable-default-tools", "False", "--enable-experimental-icron"], True, True),
         ]
-        for options, expected in cases:
+        for options, expected, expect_warning in cases:
             with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
                 seen = {}
 
@@ -186,8 +190,9 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual((seen["icron"] is not None, "icron" in seen["tools"]),
                                  (expected, expected))
-                self.assertEqual([str(item.message) for item in caught
-                                  if "icron" in str(item.message)], [])
+                deprecations = [str(item.message) for item in caught
+                                if issubclass(item.category, FutureWarning)]
+                self.assertEqual(bool(deprecations), expect_warning)
 
     def test_icron_timing_still_parses_and_help_hides_it(self):
         parser = cli._build_parser()
@@ -200,14 +205,16 @@ class LaunchTests(unittest.TestCase):
 
     def test_help_lists_the_option_and_not_its_alias(self):
         text = cli._build_parser().format_help()
+        self.assertIn("--toolset {default,codex-classic,codex,icron,none}", text)
         self.assertIn("--enable-icron [{False,True}]", text)
         self.assertNotIn("--enable-experimental-icron [", text)
         flat = " ".join(re.sub(r"-\n\s+", "-", text).split())  # argparse wraps at hyphens
         self.assertIn("--enable-experimental-icron, its name while experimental, is an alias",
                       flat)
         # /py is off (_PY_ENABLED), and /icron is /cron's alias.
-        self.assertIn("unsandboxed; /cron (or /icron) schedules your messages and lists jobs. "
-                      "Jobs and Python state", flat)
+        self.assertIn("deprecated: use --toolset default or --toolset icron (with icron), or "
+                      "--toolset codex / codex-classic / none (without icron).", flat)
+        self.assertIn("/cron or /icron schedules your messages and lists jobs", flat)
         self.assertNotIn("/py", flat)
 
 

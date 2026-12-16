@@ -223,7 +223,7 @@ class LiveStandaloneResponsesTests(unittest.TestCase):
                 code = cli.main([
                     "--headless", "--endpoint-api", "responses", "--model", MODEL,
                     "--cwd", directory, "--save", str(save), "--resume=False",
-                    "--enable-default-tools=False",
+                    "--toolset=none",
                     "--prompt", "Reply with the single word: pong",
                 ])
             self.assertEqual(code, 0, stderr.getvalue())

@@ -523,12 +523,14 @@ class PosixCLITests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("FAKE_PTY_SECRET", (self.root / "interaction.jsonl").read_text())
 
     async def test_disabled_default_tools_preserve_config_login_quota_and_chat(self):
-        self.start("--enable-default-tools=False", "--enable-workspace=False",
+        self.start("--toolset=none", "--enable-workspace=False",
                    "--endpoint-api", "codex", "--model", "test", "--endpoint-auth-file",
                    str(self.root / "auth.json"), failure="auth")
         await self.wait_output(b"Note: default model tools are disabled")
         await self.wait_output(b"auth needed")
         os.write(self.master, b"/config enable_default_tools True\r")
+        await self.wait_output(b"Unknown config key")
+        os.write(self.master, b"/config toolset default\r")
         await self.wait_output(b"Unknown config key")
         os.write(self.master, b"/config.json\r")
         await self.wait_output(b'"enable_workspace": false')
@@ -549,7 +551,7 @@ class PosixCLITests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("FAKE_PTY_SECRET", (self.root / "interaction.jsonl").read_text())
 
     async def test_retry_after_sample_failure_preserves_diagnostics_and_one_user_turn(self):
-        self.start("--prompt", "original", "--enable-default-tools=False", failure="retry")
+        self.start("--prompt", "original", "--toolset=none", failure="retry")
         await self.wait_output(b"ModelTimeoutError: injected sample timeout")
         await self.wait_output(b"Sampling failed. Use /retry to try again.")
         self.assertLess(self.output.index(b"ModelTimeoutError: injected sample timeout"),
@@ -581,6 +583,27 @@ class PosixCLITests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(saved.pending_user_tool_calls())
         self.assertFalse((self.root / "auth.json").exists())
         self.assertNotIn("code_challenge", (self.root / "interaction.jsonl").read_text())
+
+    async def test_toolset_codex_runs_local_tools_without_icron(self):
+        self.start("--toolset", "codex", "--prompt", "hello")
+        await self.wait_output(b"exec_command runs without a sandbox")
+        await self.wait_output(b"[assistant] answer-1")
+        self.assertNotIn(b"icron: main can schedule", self.output)
+        os.write(self.master, b"/cron\r")
+        await self.wait_output(b"Unsupported command")
+        os.write(self.master, b"/quit\r")
+        await self.wait_exit(default_tools=True)
+
+    async def test_toolset_icron_runs_icron_without_local_tools(self):
+        self.start("--toolset", "icron", "--prompt", "hello")
+        await self.wait_output(b"icron: main can schedule")
+        await self.wait_output(b"Unknown tool: update_plan")
+        await self.wait_output(b"[assistant] answer-1")
+        self.assertNotIn(b"exec_command runs without a sandbox", self.output)
+        os.write(self.master, b"/cron\r")
+        await self.wait_output(b"cron: no pending jobs")
+        os.write(self.master, b"/quit\r")
+        await self.wait_exit(default_tools=False)
 
 
 if __name__ == "__main__":
