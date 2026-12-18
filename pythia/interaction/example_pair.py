@@ -1,4 +1,5 @@
-"""Minimal example: direct interaction between two models via :func:`run_pair`.
+"""Minimal example: direct interaction between two models via :func:`run_pair`
+(steering, default) or :func:`run_pair_sync` (``--sync``, strictly sequential).
 
 Setup & wiring
 --------------
@@ -10,19 +11,25 @@ Setup & wiring
 - **Assistant participant** (``--assistant-model``): runs with a separate
   4-tool ``codex-classic`` :class:`DefaultEnvironment` (no ``icron``) and no
   system instructions unless ``--assistant-instructions`` is passed.
-- **Shared workspace & saves**: both environments share ``--cwd`` sequentially
-  (with ``--enable-workspace True`` by default restricting ``apply_patch`` and
+- **Shared workspace & saves**: both environments point at ``--cwd`` (with
+  ``--enable-workspace True`` by default restricting ``apply_patch`` and
   ``exec_command`` ``workdir`` to ``--cwd``). Passing ``--save-dir`` writes
   ``user.jsonl`` / ``user._private/`` and ``assistant.jsonl`` /
   ``assistant._private/`` via :class:`CliSaveWriter` and enables ``coldstart``
   compaction on both contexts.
-- **Bridge & exit**: each plain ``end_turn`` reply from the user model is
+- **Bridge, steering & exit**: each plain ``end_turn`` reply from the user model is
   persisted to the assistant context and forwarded, and each assistant reply is
-  persisted and bridged back to the user model. Calling ``icron.yield_(note)``
-  with no pending local ``icron`` job hands control back to the caller and
-  exits ``0``; ``--max-turns`` optionally caps ``user -> assistant`` exchanges
-  (unbounded by default). Use ``python3 -u`` when piping/redirecting stdout so
-  turn-boundary output flushes immediately.
+  persisted and bridged back to the user model. Under default :func:`run_pair`,
+  ``user``-scheduled ``icron`` jobs can wake ``user.context`` even while
+  ``assistant`` is mid-turn: ``user`` may run tools and emit a plain reply to
+  steer the active ``assistant`` turn (controlled by ``--steer-urgency``), call
+  ``icron.yield_(note)`` with a pending local job to let ``assistant`` keep
+  working, or call ``icron.yield_(note)`` with no pending jobs to stop
+  ``assistant`` and hand off upward. Pass ``--sync`` for strictly sequential
+  non-steering execution via :func:`run_pair_sync`. ``--max-turns`` optionally
+  caps ``user -> assistant`` exchanges (unbounded by default). Use
+  ``python3 -u`` when piping/redirecting stdout so turn-boundary output flushes
+  immediately.
 
 Examples
 --------
@@ -65,7 +72,7 @@ from .compaction import coldstart_unavailable
 from .context import InteractionContext
 from .default_environment import DefaultEnvironment
 from .items import Init, Instructions, Tools
-from .loop import Icron, PairParticipant, TurnHost, run_pair
+from .loop import Icron, PairParticipant, TurnHost, Urgency, run_pair, run_pair_sync
 from .model_catalog import BUILTIN_MODEL_CATALOG
 from .model import close_model
 from .model_config import _boolean_argument, model_from_binding
@@ -76,10 +83,19 @@ DEFAULT_USER_INSTRUCTIONS = (
     "You are acting as the user interacting with a software engineering assistant "
     "working in this repository. Each plain message you send is delivered directly "
     "to the assistant, and its reply comes back to you as a user message. You can "
-    "use your local tools to verify the assistant's work. When the task is complete "
-    "or you need to hand control back to the outer supervisor, cancel any repeating "
-    "icron jobs and call icron.yield_(note) with a concise summary note."
+    "use your local tools to verify the assistant's work and schedule icron "
+    "check-ins while it runs (a plain reply during an active assistant turn "
+    "steers it, while icron.yield_(note) with a pending job lets it continue). "
+    "When the task is complete or you need to hand control back to the outer "
+    "supervisor, cancel any repeating icron jobs and call icron.yield_(note) "
+    "with a concise summary note."
 )
+
+_STEER_URGENCIES = {
+    "queued": Urgency.QUEUED,
+    "immediate": Urgency.IMMEDIATE,
+    "preempt": Urgency.PREEMPT,
+}
 
 
 class _PairHost(TurnHost):
@@ -148,6 +164,17 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Optional maximum number of user -> assistant exchanges (default: unbounded)",
+    )
+    parser.add_argument(
+        "--sync",
+        action="store_true",
+        help="Use synchronous non-steering loop.run_pair_sync instead of steering loop.run_pair",
+    )
+    parser.add_argument(
+        "--steer-urgency",
+        choices=tuple(_STEER_URGENCIES),
+        default="immediate",
+        help="Urgency for mid-turn user steers into an active assistant turn (default: immediate)",
     )
     parser.add_argument("prompt", help="Initial task/scenario delivered to the user-role model")
     return parser
@@ -234,15 +261,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             def _print_exchange(role: str, text: str) -> None:
                 print(f"[{role}]\n{text}\n", flush=True)
 
-            result = run_pair(
-                user_part,
-                asst_part,
-                icron,
-                incoming_text=args.prompt,
-                max_turns=args.max_turns,
-                wait_for_wake=_wait_wake,
-                on_exchange=_print_exchange,
-            )
+            if args.sync:
+                result = run_pair_sync(
+                    user_part,
+                    asst_part,
+                    icron,
+                    incoming_text=args.prompt,
+                    max_turns=args.max_turns,
+                    wait_for_wake=_wait_wake,
+                    on_exchange=_print_exchange,
+                )
+            else:
+                result = run_pair(
+                    user_part,
+                    asst_part,
+                    icron,
+                    incoming_text=args.prompt,
+                    max_turns=args.max_turns,
+                    steer_urgency=_STEER_URGENCIES[args.steer_urgency],
+                    wait_for_wake=_wait_wake,
+                    on_exchange=_print_exchange,
+                )
             note = result.handoff.yield_text or result.handoff.final_text or ""
             print(
                 f"[pair] source={result.source} kind={result.handoff.kind} "

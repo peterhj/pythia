@@ -122,6 +122,7 @@ from .loop import Yield
 from .loop import YieldTool
 from .loop import YieldChannel
 from .loop import run_pair
+from .loop import run_pair_sync
 from .loop import run_turn
 from .loop import supervise
 from .loop import Steer
@@ -244,6 +245,7 @@ __all__ = [
     "YieldChannel",
     "YieldTool",
     "run_pair",
+    "run_pair_sync",
     "run_turn",
     "supervise",
     "Steer",

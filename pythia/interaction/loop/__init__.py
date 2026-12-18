@@ -30,6 +30,7 @@ from .kernel import run_turn
 from .pair import PairParticipant
 from .pair import PairResult
 from .pair import run_pair
+from .pair import run_pair_sync
 from .preemption import Preemption
 from .preemption import Urgency
 from .preemption import command_urgency
@@ -67,6 +68,7 @@ __all__ = [
     "escalated_stop",
     "run_supervised_task",
     "run_pair",
+    "run_pair_sync",
     "run_turn",
     "supervise",
     "supervised_turn",
