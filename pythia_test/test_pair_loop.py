@@ -23,6 +23,7 @@ from pythia.interaction import (
     InteractionContext,
     Message,
     ModelSample,
+    NestedPair,
     PairParticipant,
     PairResult,
     Reasoning,
@@ -788,6 +789,650 @@ class PairLoopTests(unittest.TestCase):
                 ])
             self.assertEqual(rc, 0)
             self.assertIn("[pair] source=user kind=yielded turns=1: Sync ok.", stdout.getvalue())
+
+
+class NestedPairLoopTests(unittest.TestCase):
+    def test_nested_pair_validation(self):
+        bad_icron = Icron()
+        self.addCleanup(bad_icron.close)
+        sup = Icron(external_supervisor=True)
+        self.addCleanup(sup.close)
+        part = PairParticipant(
+            InteractionContext(), _ScriptedModel(), Environment(), InteractionConfigSnapshot(), _MemHost()
+        )
+        with self.assertRaisesRegex(ValueError, "external_supervisor=True"):
+            NestedPair(part, part, bad_icron)
+        with self.assertRaisesRegex(TypeError, "steer_urgency"):
+            NestedPair(part, part, sup, steer_urgency="immediate")  # type: ignore[arg-type]
+        with self.assertRaisesRegex(TypeError, "sync"):
+            NestedPair(part, part, sup, sync=1)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(ValueError, "max_turns"):
+            NestedPair(part, part, sup, max_turns=0)
+
+    def test_nested_pair_multi_round_resume_and_three_way_isolation(self):
+        for outer_sync, inner_sync in ((False, False), (True, True), (False, True)):
+            with self.subTest(outer_sync=outer_sync, inner_sync=inner_sync):
+                self._run_nested_ping_pong(outer_sync=outer_sync, inner_sync=inner_sync)
+
+    def _run_nested_ping_pong(self, *, outer_sync: bool, inner_sync: bool):
+        icron_u = Icron(external_supervisor=True)
+        icron_m = Icron(external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        # Outer user U delegates twice to inner pair (M <-> W).
+        m_u = _ScriptedModel(
+            ModelSample((
+                Reasoning("U secret", ("u-s",), encrypted_content="u-enc"),
+                Message("assistant", "Deliver draft v1."),
+            )),
+            ModelSample((Message("assistant", "Now add appendix."),)),
+            ModelSample((_icron_call("uy1", call="yield_('Approved final deliverable.')"),)),
+        )
+        # Inner manager M iterates twice with worker W in round 1, once in round 2.
+        m_m = _ScriptedModel(
+            ModelSample((
+                Reasoning("M secret", ("m-s",), encrypted_content="m-enc"),
+                Message("assistant", "Write draft v1."),
+            )),
+            ModelSample((Message("assistant", "Fix typo in draft v1."),)),
+            ModelSample((_icron_call("my1", call="yield_('Draft v1 verified.')"),)),
+            # Round 2 (resumed by U):
+            ModelSample((Message("assistant", "Add appendix to draft."),)),
+            ModelSample((_icron_call("my2", call="yield_('Appendix added and verified.')"),)),
+        )
+        # Leaf worker W:
+        m_w = _ScriptedModel(
+            ModelSample((
+                Reasoning("W secret", ("w-s",), encrypted_content="w-enc"),
+                Message("assistant", "Draft v1 written."),
+            )),
+            ModelSample((Message("assistant", "Typo fixed."),)),
+            ModelSample((Message("assistant", "Appendix written."),)),
+        )
+
+        ctx_u = InteractionContext((Init(model="u"),))
+        ctx_m = InteractionContext((Init(model="m"),))
+        ctx_w = InteractionContext((Init(model="w"),))
+        u_part = PairParticipant(ctx_u, m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(ctx_m, m_m, Environment((icron_m.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        w_part = PairParticipant(ctx_w, m_w, Environment(), InteractionConfigSnapshot(), _MemHost())
+
+        outer_exchanges = []
+        inner_exchanges = []
+        outer_persisted = []
+        inner_persisted = []
+
+        def _on_inner(role: str, text: str) -> None:
+            inner_exchanges.append((role, text))
+            peer_ctx = ctx_w if role == "user" else ctx_m
+            inner_persisted.append(any(
+                isinstance(i, Message) and i.role == "user" and i.content_text == text
+                for i in peer_ctx.items
+            ))
+
+        def _on_outer(role: str, text: str) -> None:
+            outer_exchanges.append((role, text))
+            peer_ctx = ctx_m if role == "user" else ctx_u
+            outer_persisted.append(any(
+                isinstance(i, Message) and i.role == "user" and i.content_text == text
+                for i in peer_ctx.items
+            ))
+
+        inner_pair = NestedPair(
+            user=m_part,
+            assistant=w_part,
+            icron=icron_m,
+            sync=inner_sync,
+            on_exchange=_on_inner,
+        )
+        runner = run_pair_sync if outer_sync else run_pair
+        res = runner(
+            u_part, inner_pair, icron_u,
+            incoming_text="Produce verified document.",
+            on_exchange=_on_outer,
+        )
+
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 2, "yielded", "Approved final deliverable."))
+        self.assertEqual(outer_exchanges, [
+            ("user", "Deliver draft v1."),
+            ("assistant", "Draft v1 verified."),
+            ("user", "Now add appendix."),
+            ("assistant", "Appendix added and verified."),
+        ])
+        self.assertEqual(inner_exchanges, [
+            ("user", "Write draft v1."),
+            ("assistant", "Draft v1 written."),
+            ("user", "Fix typo in draft v1."),
+            ("assistant", "Typo fixed."),
+            ("user", "Add appendix to draft."),
+            ("assistant", "Appendix written."),
+        ])
+        self.assertEqual(outer_persisted, [True, True, True, True])
+        self.assertEqual(inner_persisted, [True, True, True, True, True, True])
+        # 3-way reasoning isolation:
+        self.assertFalse(any(isinstance(i, Reasoning) and i.encrypted_content in ("m-enc", "w-enc") for i in ctx_u.items))
+        self.assertFalse(any(isinstance(i, Reasoning) and i.encrypted_content in ("u-enc", "w-enc") for i in ctx_m.items))
+        self.assertFalse(any(isinstance(i, Reasoning) and i.encrypted_content in ("u-enc", "m-enc") for i in ctx_w.items))
+
+    def test_outer_steer_wakes_idle_inner_manager_while_worker_active_and_steers_worker(self):
+        icron_u = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_m = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        w_tool_1_started = threading.Event()
+        allow_w_tool_1_end = threading.Event()
+        events = []
+
+        def _m_check():
+            events.append("m_check_tool")
+            return ToolOutcome(output="checked workspace")
+
+        def _w_tool_1():
+            events.append("w_tool_1_start")
+            w_tool_1_started.set()
+            allow_w_tool_1_end.wait(timeout=5.0)
+            events.append("w_tool_1_end")
+            return ToolOutcome(output="w1 done")
+
+        def _w_tool_2():
+            events.append("w_tool_2_unexpected")
+            return ToolOutcome(output="should be skipped")
+
+        m_u = _ScriptedModel(
+            ModelSample((_icron_call("us1", call="schedule('Check on nested pair.', after=0.04)"),)),
+            ModelSample((Message("assistant", "Build full report."),)),
+            # Woken by icron_u while inner pair (M idle, W active) is running:
+            ModelSample((Message("assistant", "Narrow scope to section 1 only."),)),
+            ModelSample((_icron_call("uy1", call="yield_('Received narrowed report.')"),)),
+        )
+        m_m = _ScriptedModel(
+            ModelSample((Message("assistant", "Write sections 1-5."),)),
+            # Woken immediately by U's outer steer while W is running!
+            ModelSample((ToolCall("m_check", "mc1", "{}"),)),
+            ModelSample((Message("assistant", "Switch to section 1 only."),)),
+            # After W finishes its steered turn, M yields upward to U:
+            ModelSample((_icron_call("my1", call="yield_('Section 1 complete.')"),)),
+        )
+        m_w = _ScriptedModel(
+            ModelSample((
+                ToolCall("w_tool_1", "wt1", "{}"),
+                ToolCall("w_tool_2", "wt2", "{}"),
+            )),
+            ModelSample((Message("assistant", "Wrote section 1 only."),)),
+        )
+
+        ctx_u = InteractionContext((Init(model="u"),))
+        ctx_m = InteractionContext((Init(model="m"),))
+        ctx_w = InteractionContext((Init(model="w"),))
+        u_part = PairParticipant(ctx_u, m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(
+            ctx_m, m_m,
+            Environment((icron_m.tool(), _simple_tool("m_check", _m_check))),
+            InteractionConfigSnapshot(), _MemHost(),
+        )
+        w_part = PairParticipant(
+            ctx_w, m_w,
+            Environment((_simple_tool("w_tool_1", _w_tool_1), _simple_tool("w_tool_2", _w_tool_2))),
+            InteractionConfigSnapshot(), _MemHost(),
+        )
+
+        def _on_inner(role: str, text: str) -> None:
+            if role == "user" and text == "Switch to section 1 only.":
+                allow_w_tool_1_end.set()
+
+        inner = NestedPair(m_part, w_part, icron_m, on_exchange=_on_inner)
+        res = run_pair(u_part, inner, icron_u, incoming_text="Coordinate report.")
+
+        self.assertTrue(w_tool_1_started.is_set())
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 1, "yielded", "Received narrowed report."))
+        self.assertEqual(events, ["w_tool_1_start", "m_check_tool", "w_tool_1_end"])
+        # Outer steer went through M, never bypassing directly into W.
+        self.assertFalse(any(
+            isinstance(i, Message) and "Narrow scope to section 1 only." in i.content_text
+            for i in ctx_w.items
+        ))
+        self.assertEqual(len([i for i in ctx_w.items if isinstance(i, UserInteractionBoundary)]), 1)
+
+    def test_outer_steer_reaches_actively_running_inner_manager(self):
+        icron_u = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_m = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        m_in_tool = threading.Event()
+        allow_m_tool_end = threading.Event()
+
+        def _m_slow_tool():
+            m_in_tool.set()
+            allow_m_tool_end.wait(timeout=5.0)
+            return ToolOutcome(output="m tool ok")
+
+        m_u = _ScriptedModel(
+            ModelSample((_icron_call("us1", call="schedule('Steer active M.', after=0.03)"),)),
+            ModelSample((Message("assistant", "Inspect repo and report."),)),
+            ModelSample((Message("assistant", "Also include git branch name."),)),
+            ModelSample((_icron_call("uy1", call="yield_('Got report with branch.')"),)),
+        )
+        m_m = _ScriptedModel(
+            ModelSample((ToolCall("m_slow", "ms1", "{}"),)),
+            # Receives U's steer right before sample 2 inside M's same turn!
+            ModelSample((_icron_call("my1", call="yield_('Repo inspected; branch=master.')"),)),
+        )
+        m_w = _ScriptedModel()  # W is never even needed.
+
+        ctx_u = InteractionContext((Init(model="u"),))
+        ctx_m = InteractionContext((Init(model="m"),))
+        ctx_w = InteractionContext((Init(model="w"),))
+        u_part = PairParticipant(ctx_u, m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(
+            ctx_m, m_m,
+            Environment((icron_m.tool(), _simple_tool("m_slow", _m_slow_tool))),
+            InteractionConfigSnapshot(), _MemHost(),
+        )
+        w_part = PairParticipant(ctx_w, m_w, Environment(), InteractionConfigSnapshot(), _MemHost())
+
+        def _on_outer(role: str, text: str) -> None:
+            if role == "user" and text == "Also include git branch name.":
+                allow_m_tool_end.set()
+
+        res = run_pair(
+            u_part, NestedPair(m_part, w_part, icron_m), icron_u,
+            incoming_text="Inspect.",
+            on_exchange=_on_outer,
+        )
+        self.assertTrue(m_in_tool.is_set())
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 1, "yielded", "Got report with branch."))
+        # Steer arrived mid-turn in M without adding a second UserInteractionBoundary.
+        self.assertEqual(len([i for i in ctx_m.items if isinstance(i, UserInteractionBoundary)]), 1)
+        m_user_msgs = [i.content_text for i in ctx_m.items if isinstance(i, Message) and i.role == "user"]
+        self.assertEqual(m_user_msgs, ["Inspect repo and report.", "Also include git branch name."])
+
+    def test_outer_steer_wakes_inner_manager_suspended_on_local_icron_timer(self):
+        icron_u = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_m = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        m_u = _ScriptedModel(
+            ModelSample((_icron_call("us1", call="schedule('Wake sleeping M early.', after=0.04)"),)),
+            ModelSample((Message("assistant", "Wait for build then report."),)),
+            ModelSample((Message("assistant", "Build already green; report now."),)),
+            ModelSample((_icron_call("uy1", call="yield_('M woke early cleanly.')"),)),
+        )
+        m_m = _ScriptedModel(
+            # M schedules a long 30s timer and yields locally (W is not active).
+            ModelSample((
+                _icron_call("ms1", call="schedule('Long wait.', after=30.0)"),
+                _icron_call("my1", call="yield_('Waiting 30s for build.')"),
+            )),
+            # Woken immediately by U's outer steer without waiting 30s!
+            ModelSample((
+                _icron_call("mc1", code="for j in icron.jobs(): icron.cancel(j.job_id)"),
+                _icron_call("my2", call="yield_('Reported early on outer steer.')"),
+            )),
+        )
+        m_w = _ScriptedModel()
+
+        u_part = PairParticipant(InteractionContext((Init(model="u"),)), m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(InteractionContext((Init(model="m"),)), m_m, Environment((icron_m.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        w_part = PairParticipant(InteractionContext((Init(model="w"),)), m_w, Environment(), InteractionConfigSnapshot(), _MemHost())
+
+        started = time.monotonic()
+        res = run_pair(u_part, NestedPair(m_part, w_part, icron_m), icron_u, incoming_text="Coordinate build.")
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 1, "yielded", "M woke early cleanly."))
+
+    def test_outer_preempt_urgency_propagates_through_inner_manager_to_cancel_worker_tool(self):
+        icron_u = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_m = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        w_cancelled = threading.Event()
+
+        def _w_hung():
+            token = current_cancel()
+            assert token is not None
+            ready, _, _ = select.select([token.fileno()], [], [], 5.0)
+            if ready or token.cancelled:
+                w_cancelled.set()
+                return ToolOutcome(output="worker tool preempted", success=False)
+            return ToolOutcome(output="not cancelled")
+
+        m_u = _ScriptedModel(
+            ModelSample((_icron_call("us1", call="schedule('Preempt nested pair.', after=0.04)"),)),
+            ModelSample((Message("assistant", "Run heavy task."),)),
+            ModelSample((Message("assistant", "Abort hung tool and summarize."),)),
+            ModelSample((_icron_call("uy1", call="yield_('Preemption propagated.')"),)),
+        )
+        m_m = _ScriptedModel(
+            ModelSample((Message("assistant", "Execute heavy command."),)),
+            # Woken by U's PREEMPT steer; relays steer to W -> must inherit PREEMPT!
+            ModelSample((Message("assistant", "Cancel command and summarize."),)),
+            ModelSample((_icron_call("my1", call="yield_('Worker cancelled and summarized.')"),)),
+        )
+        m_w = _ScriptedModel(
+            ModelSample((ToolCall("w_hung", "wh1", "{}"),)),
+            ModelSample((Message("assistant", "Command cancelled; summary ready."),)),
+        )
+
+        u_part = PairParticipant(InteractionContext((Init(model="u"),)), m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(InteractionContext((Init(model="m"),)), m_m, Environment((icron_m.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        w_part = PairParticipant(InteractionContext((Init(model="w"),)), m_w, Environment((_simple_tool("w_hung", _w_hung),)), InteractionConfigSnapshot(), _MemHost())
+
+        # Inner pair defaults to Urgency.IMMEDIATE, while outer pair uses Urgency.PREEMPT.
+        inner = NestedPair(m_part, w_part, icron_m, steer_urgency=Urgency.IMMEDIATE)
+        res = run_pair(u_part, inner, icron_u, incoming_text="Monitor heavy task.", steer_urgency=Urgency.PREEMPT)
+
+        self.assertTrue(w_cancelled.is_set())
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 1, "yielded", "Preemption propagated."))
+
+    def test_outer_upward_yield_cascades_stop_cancels_inner_icron_and_stays_resumable(self):
+        icron_u = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_m = Icron(limits=IcronLimits(min_delay=0.01, min_every=0.02), external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        w_cancelled = threading.Event()
+
+        def _w_blocked():
+            token = current_cancel()
+            assert token is not None
+            ready, _, _ = select.select([token.fileno()], [], [], 5.0)
+            if ready or token.cancelled:
+                w_cancelled.set()
+                return ToolOutcome(output="cancelled", success=False)
+            return ToolOutcome(output="timed out")
+
+        m_u = _ScriptedModel(
+            ModelSample((_icron_call("us1", call="schedule('Abort if stuck.', after=0.05)"),)),
+            ModelSample((Message("assistant", "Start task 1."),)),
+            # Upward yield stops nested pair recursively!
+            ModelSample((_icron_call("uy1", call="yield_('Aborted round 1.')"),)),
+            # Round 2 (resumed later):
+            ModelSample((Message("assistant", "Start task 2."),)),
+            ModelSample((_icron_call("uy2", call="yield_('Round 2 succeeded.')"),)),
+        )
+        m_m = _ScriptedModel(
+            # Schedules a repeating job on icron_m before launching W!
+            ModelSample((_icron_call("ms1", call="schedule('Inner tick.', after=0.2, every=0.05)"),)),
+            ModelSample((Message("assistant", "Run blocked worker."),)),
+            # Round 2 after resume:
+            ModelSample((Message("assistant", "Run quick task 2."),)),
+            ModelSample((_icron_call("my2", call="yield_('Task 2 done.')"),)),
+        )
+        m_w = _ScriptedModel(
+            ModelSample((ToolCall("w_blocked", "wb1", "{}"),)),
+            # Round 2 after resume:
+            ModelSample((Message("assistant", "Quick task 2 ok."),)),
+        )
+
+        u_part = PairParticipant(InteractionContext((Init(model="u"),)), m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(InteractionContext((Init(model="m"),)), m_m, Environment((icron_m.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        w_part = PairParticipant(InteractionContext((Init(model="w"),)), m_w, Environment((_simple_tool("w_blocked", _w_blocked),)), InteractionConfigSnapshot(), _MemHost())
+        inner = NestedPair(m_part, w_part, icron_m)
+
+        res1 = run_pair(u_part, inner, icron_u, incoming_text="Run task 1.")
+        self.assertTrue(w_cancelled.is_set())
+        self.assertEqual((res1.source, res1.turns, res1.handoff.kind, res1.handoff.yield_text),
+                         ("user", 0, "yielded", "Aborted round 1."))
+        # Inner repeating icron_m job was cancelled cleanly and stays quiet while paused.
+        self.assertFalse(any(j.pending for j in icron_m.jobs(by="host")))
+        time.sleep(0.08)
+        self.assertEqual(icron_m.undelivered(), 0)
+
+        # Resuming the exact same nested pair works cleanly!
+        res2 = run_pair(u_part, inner, icron_u, incoming_text="Now try task 2.")
+        self.assertEqual((res2.source, res2.turns, res2.handoff.kind, res2.handoff.yield_text),
+                         ("user", 1, "yielded", "Round 2 succeeded."))
+
+    def test_unconsumed_outer_steer_reconciles_when_inner_pair_yields_simultaneously(self):
+        icron_u = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_m = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        allow_m_yield_finish = threading.Event()
+
+        # Use QUEUED outer urgency so M's yield_ batch finishes without being skipped,
+        # leaving U's steer unconsumed on the inner channel to be reconciled in round 2!
+        m_u = _ScriptedModel(
+            ModelSample((_icron_call("us1", call="schedule('Send late steer.', after=0.03)"),)),
+            ModelSample((Message("assistant", "Produce v1."),)),
+            ModelSample((Message("assistant", "Also polish formatting."),)),
+            ModelSample((_icron_call("uy1", call="yield_('Got both v1 and polished v2.')"),)),
+        )
+        m_m = _ScriptedModel(
+            ModelSample((_icron_call("my1", call="yield_('v1 done.')"),)),
+            # Re-invoked automatically with U's unconsumed steer!
+            ModelSample((_icron_call("my2", call="yield_('v2 polished.')"),)),
+        )
+        m_w = _ScriptedModel()
+
+        orig_m_sample = m_m.sample
+        def _wrap_m(*a, **kw):
+            if len(m_m.seen_contexts) == 0:
+                allow_m_yield_finish.wait(timeout=5.0)
+            return orig_m_sample(*a, **kw)
+        m_m.sample = _wrap_m  # type: ignore[method-assign]
+
+        outer_exchanges = []
+        def _on_outer(role: str, text: str) -> None:
+            outer_exchanges.append((role, text))
+            if role == "user" and text == "Also polish formatting.":
+                allow_m_yield_finish.set()
+
+        ctx_u = InteractionContext((Init(model="u"),))
+        ctx_m = InteractionContext((Init(model="m"),))
+        u_part = PairParticipant(ctx_u, m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(ctx_m, m_m, Environment((icron_m.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        w_part = PairParticipant(InteractionContext((Init(model="w"),)), m_w, Environment(), InteractionConfigSnapshot(), _MemHost())
+
+        res = run_pair(
+            u_part, NestedPair(m_part, w_part, icron_m), icron_u,
+            incoming_text="Coordinate v1.",
+            steer_urgency=Urgency.QUEUED,
+            on_exchange=_on_outer,
+        )
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 2, "yielded", "Got both v1 and polished v2."))
+        self.assertIn(("assistant", "v1 done."), outer_exchanges)
+        self.assertIn(("assistant", "v2 polished."), outer_exchanges)
+        # Outer steer was NOT announced twice.
+        self.assertEqual(outer_exchanges.count(("user", "Also polish formatting.")), 1)
+
+    def test_double_completion_race_inner_and_outer(self):
+        icron_u = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_m = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        w_can_finish = threading.Event()
+        w_done_steered = threading.Event()
+        m_can_yield = threading.Event()
+        m_done_steered = threading.Event()
+
+        def _m_tool():
+            # While M is running its tool in response to U's steer, let W finish!
+            w_can_finish.set()
+            w_done_steered.wait(timeout=2.0)
+            return ToolOutcome(output="m inspection done")
+
+        def _w_tool():
+            w_can_finish.wait(timeout=5.0)
+            return ToolOutcome(output="w finished")
+
+        def _u_tool():
+            # While U is in its 2nd check-in tool, let M finish and yield upward!
+            m_can_yield.set()
+            m_done_steered.wait(timeout=2.0)
+            return ToolOutcome(output="u 2nd inspection done")
+
+        m_u = _ScriptedModel(
+            ModelSample((_icron_call("us1", call="schedule('First check.', after=0.03)"),)),
+            ModelSample((Message("assistant", "Run task."),)),
+            # 1st check-in: schedule 2nd check-in, then steer inner pair.
+            ModelSample((_icron_call("us2", call="schedule('Second check.', after=0.06)"),)),
+            ModelSample((Message("assistant", "Status update?"),)),
+            # 2nd check-in: runs _u_tool while M finishes and yields upward -> steered into U!
+            ModelSample((ToolCall("u_tool", "ut1", "{}"),)),
+            ModelSample((_icron_call("uy1", call="yield_('Saw M completion during U check-in.')"),)),
+        )
+        m_m = _ScriptedModel(
+            ModelSample((Message("assistant", "Worker start."),)),
+            # Woken by U's steer; runs _m_tool while W finishes -> W reply steers into M!
+            ModelSample((ToolCall("m_tool", "mt1", "{}"),)),
+            ModelSample((_icron_call("my1", call="yield_('Worker finished and verified.')"),)),
+        )
+        m_w = _ScriptedModel(
+            ModelSample((ToolCall("w_tool", "wt1", "{}"),)),
+            ModelSample((Message("assistant", "Worker result ready!"),)),
+        )
+
+        orig_w_sample = m_w.sample
+        def _wrap_w(*a, **kw):
+            out = orig_w_sample(*a, **kw)
+            if out.last_assistant_text == "Worker result ready!":
+                threading.Timer(0.02, w_done_steered.set).start()
+            return out
+        m_w.sample = _wrap_w  # type: ignore[method-assign]
+
+        orig_m_sample = m_m.sample
+        def _wrap_m(*a, **kw):
+            if len(m_m.seen_contexts) == 2:
+                m_can_yield.wait(timeout=5.0)
+            out = orig_m_sample(*a, **kw)
+            if len(m_m.seen_contexts) == 3:
+                threading.Timer(0.02, m_done_steered.set).start()
+            return out
+        m_m.sample = _wrap_m  # type: ignore[method-assign]
+
+        ctx_u = InteractionContext((Init(model="u"),))
+        ctx_m = InteractionContext((Init(model="m"),))
+        ctx_w = InteractionContext((Init(model="w"),))
+        u_part = PairParticipant(ctx_u, m_u, Environment((icron_u.tool(), _simple_tool("u_tool", _u_tool))), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(ctx_m, m_m, Environment((icron_m.tool(), _simple_tool("m_tool", _m_tool))), InteractionConfigSnapshot(), _MemHost())
+        w_part = PairParticipant(ctx_w, m_w, Environment((_simple_tool("w_tool", _w_tool),)), InteractionConfigSnapshot(), _MemHost())
+
+        res = run_pair(u_part, NestedPair(m_part, w_part, icron_m), icron_u, incoming_text="Coordinate.")
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 1, "yielded", "Saw M completion during U check-in."))
+        # M's final sample saw W's reply inside its check-in turn; U's final sample saw M's yield inside its check-in turn!
+        m_last_msgs = [i.content_text for i in m_m.seen_contexts[-1] if isinstance(i, Message) and i.role == "user"]
+        u_last_msgs = [i.content_text for i in m_u.seen_contexts[-1] if isinstance(i, Message) and i.role == "user"]
+        self.assertIn("Worker result ready!", m_last_msgs)
+        self.assertIn("Worker finished and verified.", u_last_msgs)
+
+    def test_nested_pair_inner_max_turns_stops_outer_without_spoofing_signoff(self):
+        icron_u = Icron(external_supervisor=True)
+        icron_m = Icron(external_supervisor=True)
+        self.addCleanup(icron_u.close)
+        self.addCleanup(icron_m.close)
+        icron_u.start(lambda: None)
+        icron_m.start(lambda: None)
+
+        m_u = _ScriptedModel(ModelSample((Message("assistant", "Delegate."),)))
+        m_m = _ScriptedModel(ModelSample((Message("assistant", "Step 1."),)))
+        m_w = _ScriptedModel(ModelSample((Message("assistant", "Raw worker output."),)))
+
+        ctx_u = InteractionContext((Init(model="u"),))
+        ctx_m = InteractionContext((Init(model="m"),))
+        ctx_w = InteractionContext((Init(model="w"),))
+        u_part = PairParticipant(ctx_u, m_u, Environment((icron_u.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        m_part = PairParticipant(ctx_m, m_m, Environment((icron_m.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        w_part = PairParticipant(ctx_w, m_w, Environment(), InteractionConfigSnapshot(), _MemHost())
+
+        res = run_pair(u_part, NestedPair(m_part, w_part, icron_m, max_turns=1), icron_u, incoming_text="Start.")
+        # Outer stopped with source="assistant" and did NOT treat raw worker output as M's sign-off.
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.final_text),
+                         ("assistant", 0, "ended", "Raw worker output."))
+        self.assertFalse(any(
+            isinstance(i, Message) and i.content_text == "Raw worker output." for i in ctx_u.items
+        ))
+        # M.context preserved W's reply so inner pair remains resumable.
+        self.assertTrue(any(
+            isinstance(i, Message) and i.role == "user" and i.content_text == "Raw worker output."
+            for i in ctx_m.items
+        ))
+
+    def test_three_level_recursive_nesting_and_cascading_stop(self):
+        icron_0 = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_1 = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        icron_2 = Icron(limits=IcronLimits(min_delay=0.01), external_supervisor=True)
+        for ic in (icron_0, icron_1, icron_2):
+            self.addCleanup(ic.close)
+            ic.start(lambda: None)
+
+        w_cancelled = threading.Event()
+
+        def _leaf_blocked():
+            token = current_cancel()
+            assert token is not None
+            ready, _, _ = select.select([token.fileno()], [], [], 5.0)
+            if ready or token.cancelled:
+                w_cancelled.set()
+                return ToolOutcome(output="leaf cancelled", success=False)
+            return ToolOutcome(output="leaf not cancelled")
+
+        m0 = _ScriptedModel(
+            # Round 1: full 3-level round trip.
+            ModelSample((Message("assistant", "L0 -> L1 round 1"),)),
+            # Round 2: schedule abort timer, delegate to L1 -> L2 -> leaf blocked tool, then abort upward.
+            ModelSample((_icron_call("s0", call="schedule('Abort 3-level.', after=0.05)"),)),
+            ModelSample((Message("assistant", "L0 -> L1 round 2 (blocked)"),)),
+            ModelSample((_icron_call("y0", call="yield_('Aborted 3-level chain cleanly.')"),)),
+        )
+        m1 = _ScriptedModel(
+            ModelSample((Message("assistant", "L1 -> L2 round 1"),)),
+            ModelSample((_icron_call("y1", call="yield_('L1 verified round 1.')"),)),
+            ModelSample((Message("assistant", "L1 -> L2 round 2"),)),
+        )
+        m2 = _ScriptedModel(
+            ModelSample((Message("assistant", "L2 -> leaf round 1"),)),
+            ModelSample((_icron_call("y2", call="yield_('L2 verified round 1.')"),)),
+            ModelSample((Message("assistant", "L2 -> leaf round 2"),)),
+        )
+        m_leaf = _ScriptedModel(
+            ModelSample((Message("assistant", "Leaf completed round 1."),)),
+            ModelSample((ToolCall("leaf_blocked", "lb1", "{}"),)),
+        )
+
+        p0 = PairParticipant(InteractionContext((Init(model="l0"),)), m0, Environment((icron_0.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        p1 = PairParticipant(InteractionContext((Init(model="l1"),)), m1, Environment((icron_1.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        p2 = PairParticipant(InteractionContext((Init(model="l2"),)), m2, Environment((icron_2.tool(),)), InteractionConfigSnapshot(), _MemHost())
+        leaf = PairParticipant(InteractionContext((Init(model="leaf"),)), m_leaf, Environment((_simple_tool("leaf_blocked", _leaf_blocked),)), InteractionConfigSnapshot(), _MemHost())
+
+        nested_l2 = NestedPair(p2, leaf, icron_2)
+        nested_l1 = NestedPair(p1, nested_l2, icron_1)
+
+        res = run_pair(p0, nested_l1, icron_0, incoming_text="Start 3-level test.")
+        self.assertTrue(w_cancelled.is_set())
+        self.assertEqual((res.source, res.turns, res.handoff.kind, res.handoff.yield_text),
+                         ("user", 1, "yielded", "Aborted 3-level chain cleanly."))
 
 
 if __name__ == "__main__":

@@ -112,7 +112,9 @@ from .loop import Interrupt
 from .loop import AutoRetryPolicy
 from .loop import auto_retry_policy
 from .loop import MissingFinalText
+from .loop import NestedPair
 from .loop import PairParticipant
+from .loop import PairPeer
 from .loop import PairResult
 from .loop import SampleLimitExceeded
 from .loop import SupervisedHandle
@@ -235,7 +237,9 @@ __all__ = [
     "AutoRetryPolicy",
     "auto_retry_policy",
     "MissingFinalText",
+    "NestedPair",
     "PairParticipant",
+    "PairPeer",
     "PairResult",
     "SampleLimitExceeded",
     "SupervisedHandle",

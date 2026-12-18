@@ -27,6 +27,8 @@ from .kernel import Steer
 from .kernel import TurnHost
 from .kernel import TurnResult
 from .kernel import run_turn
+from .pair import NestedPair
+from .pair import PairPeer
 from .pair import PairParticipant
 from .pair import PairResult
 from .pair import run_pair
@@ -49,7 +51,9 @@ __all__ = [
     "Interrupt",
     "AutoRetryPolicy",
     "MissingFinalText",
+    "NestedPair",
     "PairParticipant",
+    "PairPeer",
     "PairResult",
     "Preemption",
     "SampleLimitExceeded",
