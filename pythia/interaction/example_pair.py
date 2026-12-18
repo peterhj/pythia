@@ -1,18 +1,55 @@
 """Minimal example: direct interaction between two models via :func:`run_pair`.
 
-The ``user`` model runs with ``DefaultEnvironment`` + ``Icron(external_supervisor=True)``
-and drives a pure 4-tool ``codex-classic`` ``assistant`` model. Each normal
-reply from the user model is forwarded to the assistant; calling
-``icron.yield_(note)`` with no pending local ``icron`` job yields control back
-to the caller.
+Setup & wiring
+--------------
+- **User participant** (``--user-model``): runs with its own
+  :class:`DefaultEnvironment` (``exec_command``, ``write_stdin``,
+  ``update_plan``, ``apply_patch``) plus ``Icron(external_supervisor=True)``,
+  initialized with :data:`DEFAULT_USER_INSTRUCTIONS` (overridable via
+  ``--user-instructions``), and seeded with the positional ``prompt``.
+- **Assistant participant** (``--assistant-model``): runs with a separate
+  4-tool ``codex-classic`` :class:`DefaultEnvironment` (no ``icron``) and no
+  system instructions unless ``--assistant-instructions`` is passed.
+- **Shared workspace & saves**: both environments share ``--cwd`` sequentially
+  (with ``--enable-workspace True`` by default restricting ``apply_patch`` and
+  ``exec_command`` ``workdir`` to ``--cwd``). Passing ``--save-dir`` writes
+  ``user.jsonl`` / ``user._private/`` and ``assistant.jsonl`` /
+  ``assistant._private/`` via :class:`CliSaveWriter` and enables ``coldstart``
+  compaction on both contexts.
+- **Bridge & exit**: each plain ``end_turn`` reply from the user model is
+  persisted to the assistant context and forwarded, and each assistant reply is
+  persisted and bridged back to the user model. Calling ``icron.yield_(note)``
+  with no pending local ``icron`` job hands control back to the caller and
+  exits ``0``; ``--max-turns`` optionally caps ``user -> assistant`` exchanges
+  (unbounded by default). Use ``python3 -u`` when piping/redirecting stdout so
+  turn-boundary output flushes immediately.
 
-Example::
+Examples
+--------
+Quick single-repo check (OpenAI Responses catalog models; uses ``OPENAI_API_KEY``)::
 
     python3 -m pythia.interaction.example_pair \\
         --user-model gpt-6.3-astra-medium \\
         --assistant-model gpt-6.3-astra-high \\
         --save-dir /tmp/pair-demo \\
         "Have the assistant inspect README.md and summarize it, then verify."
+
+Isolated-workspace author/review loop (uses ``OPENAI_API_KEY``)::
+
+    mkdir -p /tmp/pair-work /tmp/pair-saves
+    python3 -u -m pythia.interaction.example_pair \\
+        --user-model gpt-6.1-sol \\
+        --assistant-model gpt-6-luna \\
+        --cwd /tmp/pair-work \\
+        --save-dir /tmp/pair-saves \\
+        --max-turns 8 \\
+        "Ask the assistant to write a technical note in this workspace \\
+(posix-crash-consistency.md) explaining crash-consistent POSIX file updates \\
+on Linux (atomic temp-file write, fsync/fdatasync, rename, parent-directory \\
+fsync, writeback error semantics, and common failure modes). Inspect the \\
+file, critique any technical inaccuracies, and iterate with the assistant \\
+until it passes review. Once it passes, call icron.yield_(note) with a \\
+concise summary of what was verified."
 """
 
 from __future__ import annotations
