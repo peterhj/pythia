@@ -151,12 +151,12 @@ def run_pair(
 
         if u_turn.kind == "ended":
             assert u_turn.final_text is not None
-            if on_exchange is not None:
-                on_exchange("user", u_turn.final_text)
             assistant.host.append(
                 assistant.context,
                 UserInteraction((Message("user", u_turn.final_text),)).context_items(),
             )
+            if on_exchange is not None:
+                on_exchange("user", u_turn.final_text)
             a_turn = run_turn(
                 assistant.context,
                 assistant.model,
@@ -173,13 +173,13 @@ def run_pair(
                 )
             assert a_turn.final_text is not None
             turns += 1
-            if on_exchange is not None:
-                on_exchange("assistant", a_turn.final_text)
             job_text = a_turn.final_text
             user.host.append(
                 user.context,
                 UserInteraction((Message("user", job_text),)).context_items(),
             )
+            if on_exchange is not None:
+                on_exchange("assistant", a_turn.final_text)
             if max_turns is not None and turns >= max_turns:
                 return PairResult(
                     handoff=turn_yield(a_turn, assistant.context, job_text=u_turn.final_text),

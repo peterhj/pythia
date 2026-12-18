@@ -125,12 +125,21 @@ class PairLoopTests(unittest.TestCase):
         user = PairParticipant(ctx_u, m_user, Environment((icron.tool(),)), InteractionConfigSnapshot(), host_u)
         asst = PairParticipant(ctx_a, m_asst, Environment(), InteractionConfigSnapshot(), host_a)
         exchanges = []
+        peer_persisted_before_callback = []
+
+        def _record_exchange(role: str, text: str) -> None:
+            exchanges.append((role, text))
+            peer_ctx = ctx_a if role == "user" else ctx_u
+            peer_persisted_before_callback.append(any(
+                isinstance(i, Message) and i.role == "user" and i.content_text == text
+                for i in peer_ctx.items
+            ))
 
         # First invocation: 1 peer exchange, then upward yield to supervisor.
         res1 = run_pair(
             user, asst, icron,
             incoming_text="Verify the build.",
-            on_exchange=lambda role, text: exchanges.append((role, text)),
+            on_exchange=_record_exchange,
         )
         self.assertIsInstance(res1, PairResult)
         self.assertEqual(res1.source, "user")
@@ -141,6 +150,7 @@ class PairLoopTests(unittest.TestCase):
             ("user", "Please check the build."),
             ("assistant", "Build is green."),
         ])
+        self.assertEqual(peer_persisted_before_callback, [True, True])
         # Private reasoning never crosses between contexts.
         self.assertFalse(any(isinstance(i, Reasoning) and i.encrypted_content == "u-enc" for i in ctx_a.items))
         self.assertFalse(any(isinstance(i, Reasoning) and i.encrypted_content == "a-enc" for i in ctx_u.items))
