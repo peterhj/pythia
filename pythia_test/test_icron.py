@@ -1765,6 +1765,41 @@ class KernelTests(_IcronCase):
         self.assertIsNotNone(icron.handoff(handoff, context.items))
         self.assertEqual(icron.main.state, "suspended")
 
+    def test_external_supervisor_allows_yield_without_local_job_and_keeps_tool_schema_identical(self):
+        with self.assertRaises(TypeError):
+            Icron(external_supervisor="yes")  # type: ignore[arg-type]
+        plain = Icron(clock=self.clock)
+        sup = Icron(clock=self.clock, external_supervisor=True)
+        self.addCleanup(plain.close)
+        self.addCleanup(sup.close)
+        self.assertFalse(plain.external_supervisor)
+        self.assertTrue(sup.external_supervisor)
+        # Tool schema/description stays byte-for-byte identical (no context redraw).
+        self.assertEqual(plain.tool().spec, sup.tool().spec)
+
+        sup.start(lambda: None, lambda _text: None)
+        context = InteractionContext((Init(model="scripted"), Message("user", "task")))
+        model = _Model(ModelSample((_call("y", call="yield_('Done; handing off.')"),)),
+                       ModelSample((Message("assistant", "never"),)))
+        sup.begin_turn()
+        result = run_turn(context, model, Environment((sup.tool(),)),
+                          InteractionConfigSnapshot(), _Host(), control=sup)
+        self.assertEqual((result.kind, result.note), ("yielded", "Done; handing off."))
+        tool_result = next(item for item in context.items if isinstance(item, ToolResult))
+        self.assertTrue(tool_result.success)
+        self.assertIn("external supervisor", tool_result.output)
+        self.assertTrue(Icron.yield_recorded_in(context.items))
+        handoff = turn_yield(result, context, job_text="task")
+        self.assertIsNone(sup.handoff(handoff, context.items))
+        self.assertEqual(sup.main.state, "quiescent")
+
+        # With a pending local job, yield_ still suspends on that job as usual.
+        job = sup.schedule("Check CI.", after=600, by="main")
+        sup.begin_turn()
+        self.assertEqual(sup.yield_("Waiting for CI.").job_id, job.job_id)
+        self.assertEqual(sup.handoff(handoff, context.items).job_id, job.job_id)
+        self.assertEqual(sup.main.state, "suspended")
+
     def test_code_that_a_call_runs_knows_the_call(self):
         self.icron.provide("origin", code_origin)
         icron = self.start()

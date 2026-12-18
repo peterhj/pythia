@@ -27,6 +27,9 @@ from .kernel import Steer
 from .kernel import TurnHost
 from .kernel import TurnResult
 from .kernel import run_turn
+from .pair import PairParticipant
+from .pair import PairResult
+from .pair import run_pair
 from .preemption import Preemption
 from .preemption import Urgency
 from .preemption import command_urgency
@@ -45,6 +48,8 @@ __all__ = [
     "Interrupt",
     "AutoRetryPolicy",
     "MissingFinalText",
+    "PairParticipant",
+    "PairResult",
     "Preemption",
     "SampleLimitExceeded",
     "Steer",
@@ -61,6 +66,7 @@ __all__ = [
     "command_urgency",
     "escalated_stop",
     "run_supervised_task",
+    "run_pair",
     "run_turn",
     "supervise",
     "supervised_turn",

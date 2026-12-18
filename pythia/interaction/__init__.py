@@ -112,6 +112,8 @@ from .loop import Interrupt
 from .loop import AutoRetryPolicy
 from .loop import auto_retry_policy
 from .loop import MissingFinalText
+from .loop import PairParticipant
+from .loop import PairResult
 from .loop import SampleLimitExceeded
 from .loop import SupervisedHandle
 from .loop import TurnHost
@@ -119,6 +121,7 @@ from .loop import TurnResult
 from .loop import Yield
 from .loop import YieldTool
 from .loop import YieldChannel
+from .loop import run_pair
 from .loop import run_turn
 from .loop import supervise
 from .loop import Steer
@@ -231,6 +234,8 @@ __all__ = [
     "AutoRetryPolicy",
     "auto_retry_policy",
     "MissingFinalText",
+    "PairParticipant",
+    "PairResult",
     "SampleLimitExceeded",
     "SupervisedHandle",
     "TurnHost",
@@ -238,6 +243,7 @@ __all__ = [
     "Yield",
     "YieldChannel",
     "YieldTool",
+    "run_pair",
     "run_turn",
     "supervise",
     "Steer",

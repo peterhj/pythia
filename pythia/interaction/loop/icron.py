@@ -423,12 +423,16 @@ class Icron:
     """
 
     def __init__(self, *, clock: Callable[[], float] = time.time,
-                 limits: IcronLimits = IcronLimits()) -> None:
+                 limits: IcronLimits = IcronLimits(),
+                 external_supervisor: bool = False) -> None:
         if not callable(clock):
             raise TypeError("clock must be callable.")
         if not isinstance(limits, IcronLimits):
             raise TypeError("limits must be IcronLimits.")
+        if not isinstance(external_supervisor, bool):
+            raise TypeError("external_supervisor must be a bool.")
         self._clock, self._limits = clock, limits
+        self._external_supervisor = external_supervisor
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
         # Held around each call to the host's callbacks: once close() has
@@ -480,6 +484,11 @@ class Icron:
     def limits(self) -> IcronLimits:
         """Its limits: the bounds that every call checks."""
         return self._limits
+
+    @property
+    def external_supervisor(self) -> bool:
+        """Whether an external supervisor may resume a yield_() without a local job."""
+        return self._external_supervisor
 
     def provide(self, name: str, value: object, *, sentence: str = "",
                 reference: Optional[Callable[[], str]] = None) -> None:
@@ -800,7 +809,7 @@ class Icron:
                 raise IcronError(f"{call}: a compaction is already scheduled; wait until it "
                                  "finishes before yielding.")
             resumer = self._resumer_locked()
-            if resumer is None and not self._wakes:
+            if resumer is None and not self._wakes and not self._external_supervisor:
                 raise IcronError(f"{call}: nothing could resume you. Schedule a job first, or "
                                  "give a final answer.")
             self._note = note
@@ -1019,7 +1028,12 @@ class Icron:
         if call.name == "exec":
             return ToolOutcome(_exec_text(result, time.monotonic() - started, now),
                                success=result.state not in ("failed", "cancelled"))
-        text = {"schedule": _schedule_text, "yield_": _yield_text, "compact": _compact_text,
+        if call.name == "yield_":
+            return ToolOutcome(_yield_text(
+                result, now,
+                external_supervisor=self._external_supervisor and not self.undelivered(),
+            ))
+        text = {"schedule": _schedule_text, "compact": _compact_text,
                 "cancel": _cancel_text, "jobs": _jobs_text}[call.name](result, now)
         return ToolOutcome(text)
 
@@ -2246,7 +2260,8 @@ def _schedule_text(job: Job, now: float) -> str:
     return f"Scheduled job {_job_ref(job, now)}\nNow: {_iso(now)}"
 
 
-def _yield_text(job: Optional[Job], now: float) -> str:
+def _yield_text(job: Optional[Job], now: float, *,
+                external_supervisor: bool = False) -> str:
     """yield_'s result: when the turn ends, and what resumes main.
 
     The job is yield_'s: main's running code, the soonest firing, or other
@@ -2254,7 +2269,8 @@ def _yield_text(job: Optional[Job], now: float) -> str:
     message job's message, or the end of a job), or None when that wake-up
     is host code's."""
     if job is None:
-        how = "A wake-up already waits for you."
+        how = ("Control hands off to the external supervisor."
+               if external_supervisor else "A wake-up already waits for you.")
     elif job.kind == "message" and job.due is not None:
         how = f"Job {_job_ref(job, now)} resumes you when it fires, unless the user writes first."
     elif job.kind == "message" or not job.pending:
@@ -2341,6 +2357,9 @@ _SUMMARIES = {
                  "no limit). "
                  "{repeats} Write a message that makes sense on its own; a compaction may have "
                  "removed this call by then."),
+    # TODO: Clean up yield_'s tool description, _DESCRIPTION_MESSAGES, and _HELP_BODY["yield_"]
+    # for external_supervisor=True (left unchanged for now to avoid tool-schema / prompt-cache
+    # redraw on existing sessions).
     "yield_": ("end your turn without a final answer, once this tool batch is saved; note says "
                "what you're waiting for. It needs something that will resume you: a message "
                "job, yours or the user's, or code of yours that calls main.resume(text) or ends. "
