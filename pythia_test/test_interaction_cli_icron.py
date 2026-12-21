@@ -408,20 +408,59 @@ class WakeUpTests(_IcronControllerCase):
         model = _Model(self.path,
                        _calls(_icron("c1", action="schedule", message="From icron.", after=60),
                               ToolCall("probe", "p1", "{}")),
-                       _answer("first"), _answer("task"), _answer("woke"))
+                       _answer("first"), _answer("task"))
         terminal = _Terminal(_once([
             (lambda t, s: entered.is_set(), lambda t: t.submit("/task Next query.")),
             (lambda t, s: "queued=1" in s, lambda t: self.advance(60)),
             (lambda t, s: "queued=1 | icron: 1 due" in s, lambda t: release.set()),
-            (_idle_with("[assistant] woke"), _exit)]))
+            (_idle_with("[assistant] task"), _exit)]))
         try:
             self.assertEqual(await self._run(model, terminal, ["--prompt", "hello"], (probe,)), 0)
         finally:
             release.set()
-        self.assertEqual(len(model.calls), 4)
+        self.assertEqual(len(model.calls), 3)
         self.assertEqual(_users(model.calls[1][0].items), ["hello"])
-        self.assertEqual(_users(model.calls[2][0].items)[-1], "Next query.")
-        self.assertTrue(_users(model.calls[3][0].items)[-1].endswith("):\nFrom icron."))
+        items = model.calls[2][0].items
+        self.assertEqual(items[-3], Message("user", "Next query."))
+        self.assertIsInstance(items[-2], UserInteractionBoundary)
+        self.assertTrue(items[-1].content_text.endswith("):\nFrom icron."), items[-1].content_text)
+
+    async def test_turn_starting_with_only_wake_marker_accepts_steers(self):
+        probe, calls, releases = _stepping_probe()
+        model = _Model(self.path,
+                       _calls(_icron("c1", action="schedule", message="From icron.", after=60),
+                              ToolCall("probe", "p1", '{"step":1}')),
+                       _answer("first"),
+                       _calls(ToolCall("probe", "p2", '{"step":2}')),
+                       _answer("task"))
+        turn2_statuses = []
+
+        def turn2_steered(t, s):
+            if len(calls) == 2:
+                turn2_statuses.append(s)
+            return "steers=1" in s and "icron: 1 due" not in s
+
+        terminal = _Terminal(_once([
+            (lambda t, s: len(calls) == 1, lambda t: t.submit("/task Next query.")),
+            (lambda t, s: "queued=1" in s, lambda t: self.advance(60)),
+            (lambda t, s: "queued=1 | icron: 1 due" in s, lambda t: releases.release()),
+            (lambda t, s: len(calls) == 2, lambda t: t.submit("Steer during task.")),
+            (turn2_steered, lambda t: releases.release()),
+            (_idle_with("[assistant] task"), _exit)]))
+        try:
+            self.assertEqual(await self._run(model, terminal, ["--prompt", "hello"], (probe,)), 0)
+        finally:
+            releases.release()
+            releases.release()
+        self.assertEqual(len(model.calls), 4)
+        task_users = _users(model.calls[2][0].items)
+        self.assertEqual(task_users[-2], "Next query.")
+        self.assertTrue(task_users[-1].endswith("):\nFrom icron."), task_users[-1])
+        self.assertEqual(_users(model.calls[3][0].items)[-1], "Steer during task.")
+        self.assertFalse(any(isinstance(item, UserInteractionBoundary)
+                             for item in model.calls[3][0].items[-2:]))
+        self.assertFalse(any("queued=" in status or "icron: 1 due" in status
+                             for status in turn2_statuses), turn2_statuses)
 
     async def test_failed_main_code_job_during_tool_call_notifies_cli_and_steers_model(self):
         probe, entered, release = _blocking_probe()

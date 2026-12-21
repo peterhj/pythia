@@ -3370,8 +3370,8 @@ async def _turn(context, model, environment, state, writer, config, *, steering=
     _apply_workspace(environment, snapshot)
     host = _CliHost(state, writer, asyncio.get_running_loop(), steering, snapshot,
                     context=context)
-    # A steer never overtakes older input; a record isn't input.
-    state.turn_active = all(isinstance(entry, _RecordEntry) for entry in state.pending)
+    # A steer never overtakes older input; a record or wake-up marker isn't input.
+    state.turn_active = all(isinstance(entry, (_RecordEntry, _WakeIntent)) for entry in state.pending)
     icron = state.icron
     if icron is not None:
         icron.begin_turn()
