@@ -23,21 +23,31 @@ its credential:
 | `gemini-4-neon-xhigh` | `gemini-4-neon` | `xhigh` |
 | `gemini-4-carbon` | `gemini-4-carbon` | The model's default, `medium` |
 | `gemini-4-carbon-high` | `gemini-4-carbon` | `high` |
+| `gemini-4-helium` (alias `gemini-helium`) | `gemini-helium` | The model's default, `high` |
+| `gemini-4-helium-minimal` (alias `gemini-helium-minimal`) | `gemini-helium` | `minimal` |
+| `gemini-4-helium-low` (alias `gemini-helium-low`) | `gemini-helium` | `low` |
+| `gemini-4-helium-medium` (alias `gemini-helium-medium`) | `gemini-helium` | `medium` |
+| `gemini-4-helium-high` (alias `gemini-helium-high`) | `gemini-helium` | `high` |
+| `gemini-4-helium-xhigh` (alias `gemini-helium-xhigh`) | `gemini-helium` | `xhigh` |
 
 ```sh
+python3 -m pythia.interaction.cli --model gemini-4-helium
+python3 -m pythia.interaction.cli --model gemini-4-helium-xhigh
 python3 -m pythia.interaction.cli --model gemini-4-hydrogen
 python3 -m pythia.interaction.cli --model gemini-4-neon-xhigh
 python3 -m pythia.interaction.cli --model gemini-4-carbon-high
 ```
 
-Each model's highest level has a preset. Hydrogen and Neon take `low`,
-`medium`, `high`, and `xhigh`; Carbon takes `low`, `medium`, and `high`.
-None takes `max` or `minimal`, and thinking can't be turned off. The suffix
-sets `generation_config.thinking_level`; without one, Pythia leaves the level
-to the model. Every preset asks for thought summaries
-(`thinking_summaries: "auto"`), which Gemini otherwise doesn't send; it
-offers no level of detail for them. Neon and Carbon are available on the
-paid tier only.
+Helium has presets for all five of its levels (`minimal`, `low`, `medium`,
+`high`, and `xhigh`), and each `gemini-4-helium*` selector also accepts its
+`gemini-helium*` alias. Hydrogen and Neon take `low`, `medium`, `high`, and
+`xhigh` (no `minimal`), and Carbon takes `low`, `medium`, and `high` (no
+`minimal` or `xhigh`), each with a preset at its highest level. None takes
+`max`. The suffix sets `generation_config.thinking_level`; without one, Pythia
+leaves the level to the model. Every preset asks for thought summaries
+(`thinking_summaries: "auto"`), which Gemini otherwise doesn't send; it offers
+no level of detail for them. Helium and Hydrogen are available on both free
+and paid tiers; Neon and Carbon are paid-tier only.
 
 Another level replaces the preset's `generation_config` whole, so repeat the
 summaries:
@@ -109,12 +119,13 @@ is launch-only and overrides the catalog.
 
 ## Metadata and policy
 
-Google's model pages, checked on 2026-11-27, give Hydrogen, Neon, and Carbon
-one 1,048,576-token window, shared by input, thinking, and output, and at
-most 65,536 output tokens per request; Carbon produces at most 32,768 in a
-request that doesn't stream, as Pythia's don't. The presets compact at
-983,040, which leaves the larger ceiling as headroom. These are
-informational and policy values, and none is sent as a request parameter.
+Google's model pages (checked on 2026-11-27 for Hydrogen, Neon, and Carbon,
+and on 2026-12-21 for Helium) give all four one 1,048,576-token window, shared
+by input, thinking, and output, and at most 65,536 output tokens per request;
+Carbon produces at most 32,768 in a request that doesn't stream, as Pythia's
+don't. The presets compact at 983,040, which leaves the larger ceiling as
+headroom. These are informational and policy values, and none is sent as a
+request parameter.
 
 Where Google's documentation and the API disagree, the code says so in
 comments that start `NB 20261127` or `NB 20261129`.

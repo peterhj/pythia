@@ -381,8 +381,16 @@ class FrontendTests(unittest.TestCase):
                      GeminiInteractionsModel, "gemini-interactions", "gemini-3.8-flash", {}),
                     (["--model", "gemini-4-hydrogen-xhigh"], GeminiInteractionsModel, "gemini-interactions",
                      "gemini-4-hydrogen", {"thinking_summaries": "auto", "thinking_level": "xhigh"}),
+                    (["--model", "gemini-4-helium"], GeminiInteractionsModel, "gemini-interactions",
+                     "gemini-helium", {"thinking_summaries": "auto"}),
+                    (["--model", "gemini-4-helium-minimal"], GeminiInteractionsModel, "gemini-interactions",
+                     "gemini-helium", {"thinking_summaries": "auto", "thinking_level": "minimal"}),
+                    (["--model", "gemini-helium-xhigh"], GeminiInteractionsModel, "gemini-interactions",
+                     "gemini-helium", {"thinking_summaries": "auto", "thinking_level": "xhigh"}),
                     (["--endpoint-api", "gemini-legacy", "--model", "gemini-4-hydrogen"],
-                     GeminiLegacyModel, "gemini-legacy", "gemini-4-hydrogen", {})):
+                     GeminiLegacyModel, "gemini-legacy", "gemini-4-hydrogen", {}),
+                    (["--endpoint-api", "gemini-legacy", "--model", "gemini-4-helium"],
+                     GeminiLegacyModel, "gemini-legacy", "gemini-4-helium", {})):
                 with self.subTest(flags=flags):
                     model = build_model(parser.parse_args(flags))
                     self.assertIsInstance(model, model_type)

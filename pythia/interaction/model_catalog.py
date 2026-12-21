@@ -1107,9 +1107,10 @@ _GEMINI_4_LIMITS = ModelLimits(
     max_output_tokens=65_536,
 )
 # Thought summaries, which Gemini sends only when asked (none by default).
-# The thinking level is left unset, for the model's default: high on Hydrogen
-# and Neon, medium on Carbon.
+# The thinking level is left unset, for the model's default: high on Hydrogen,
+# Helium, and Neon, medium on Carbon.
 _GEMINI_THOUGHT_SUMMARIES = {"generation_config": {"thinking_summaries": "auto"}}
+_GEMINI_4_HELIUM_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 
 _CODEX_GPT5_6_SOL = ModelSpec(
     name="codex-gpt-5.6-sol",
@@ -1396,6 +1397,18 @@ _GEMINI_4_CARBON = ModelSpec(
     ),
     extra_sample_params=_GEMINI_THOUGHT_SUMMARIES,
 )
+_GEMINI_4_HELIUM = ModelSpec(
+    name="gemini-4-helium",
+    aliases=("gemini-helium",),
+    endpoint=replace(_GEMINI_INTERACTIONS, model="gemini-helium"),
+    limits=_GEMINI_4_LIMITS,
+    source=(
+        "https://aistudio.google.com/docs/models/gemini-helium.md; "
+        "https://aistudio.google.com/docs/thinking.md; Interactions API requests, "
+        "2026-12-21; Pythia auto-compaction policy"
+    ),
+    extra_sample_params=_GEMINI_THOUGHT_SUMMARIES,
+)
 
 
 def _efforts(base: ModelSpec, *efforts: str) -> Tuple[ModelSpec, ...]:
@@ -1417,11 +1430,13 @@ def _gemini_levels(base: ModelSpec, *levels: str) -> Tuple[ModelSpec, ...]:
     """The base, at the model's default thinking level, and one preset per
     ``generation_config.thinking_level``. Hydrogen and Neon take low, medium,
     high (their default), and xhigh, their highest; Carbon takes low, medium
-    (its default), and high, its highest. None takes max, nor minimal
-    (probed 2026-11-27)."""
+    (its default), and high, its highest (probed 2026-11-27); Helium takes
+    minimal, low, medium, high (its default), and xhigh, its highest (probed
+    2026-12-21). None takes max."""
     config = base.extra_sample_params.get("generation_config", {})
     return (base, *(replace(
-        base, name=f"{base.name}-{level}", aliases=(),
+        base, name=f"{base.name}-{level}",
+        aliases=tuple(f"{alias}-{level}" for alias in base.aliases),
         extra_sample_params={**base.extra_sample_params,
                              "generation_config": {**config, "thinking_level": level}},
     ) for level in levels))
@@ -1456,6 +1471,7 @@ _MODEL_SPECS = (
     *_gemini_levels(_GEMINI_4_HYDROGEN, "xhigh"),
     *_gemini_levels(_GEMINI_4_NEON, "xhigh"),
     *_gemini_levels(_GEMINI_4_CARBON, "high"),
+    *_gemini_levels(_GEMINI_4_HELIUM, *_GEMINI_4_HELIUM_LEVELS),
 )
 
 

@@ -180,7 +180,7 @@ class ModelCatalogTests(unittest.TestCase):
             "output_config": {"effort": "max"},
         })
 
-        self.assertEqual(len(list_model_specs()), 91)
+        self.assertEqual(len(list_model_specs()), 97)
         for base_name, preset_name in (("codex-gpt-5.6-sol", "codex-gpt-5.6-sol-medium"),
                                        ("codex-gpt-6-astra", "codex-gpt-6-astra-max"),
                                        ("codex-gpt-6.1-sol", "codex-gpt-6.1-sol-max"),
@@ -390,6 +390,56 @@ class ModelCatalogTests(unittest.TestCase):
         # No preset is a generateContent one: a name selects one API.
         self.assertEqual(list_model_specs("gemini-legacy"), ())
 
+    def test_gemini_4_helium_presets_cover_all_five_levels_and_gemini_helium_aliases(self):
+        limits = ModelLimits(
+            auto_compaction_context_tokens=983_040, max_context_tokens=1_048_576,
+            max_output_tokens=65_536,
+        )
+        levels = ("minimal", "low", "medium", "high", "xhigh")
+        self.assertEqual(
+            tuple(spec.name for spec in list_model_specs("gemini-interactions")),
+            (
+                "gemini-4-hydrogen", "gemini-4-hydrogen-xhigh",
+                "gemini-4-neon", "gemini-4-neon-xhigh",
+                "gemini-4-carbon", "gemini-4-carbon-high",
+                "gemini-4-helium", *(f"gemini-4-helium-{level}" for level in levels),
+            ),
+        )
+        base = get_model_spec("gemini-interactions", "gemini-4-helium")
+        self.assertEqual(base.endpoint, EndpointSpec(
+            "gemini-interactions", model_catalog.GEMINI_INTERACTIONS_API_URL,
+            model="gemini-helium", auth="env:GEMINI_API_KEY",
+        ))
+        self.assertEqual(base.limits, limits)
+        self.assertEqual(base.aliases, ("gemini-helium",))
+        self.assertTrue(base.source)
+        for suffix, level in (("", None), *((f"-{lvl}", lvl) for lvl in levels)):
+            canonical = f"gemini-4-helium{suffix}"
+            alias = f"gemini-helium{suffix}"
+            with self.subTest(canonical=canonical):
+                spec = get_model_spec("gemini-interactions", canonical)
+                self.assertIs(spec.endpoint, base.endpoint)
+                self.assertIs(spec.limits, base.limits)
+                self.assertEqual(spec.aliases, (alias,))
+                expected_config = {"thinking_summaries": "auto"}
+                if level is not None:
+                    expected_config["thinking_level"] = level
+                self.assertEqual(
+                    model_catalog.thaw_json(spec.extra_sample_params),
+                    {"generation_config": expected_config},
+                )
+                for selector in (canonical, alias):
+                    self.assertIs(get_model_spec("gemini-interactions", selector), spec)
+                    self.assertIs(get_model_spec("gemini", selector), spec)
+                    self.assertIs(interaction.BUILTIN_MODEL_CATALOG.bind(None, f" {selector} ").spec, spec)
+        for prefix in ("gemini-4-helium", "gemini-helium"):
+            for unsupported in ("max", "none", "ultra", "XHIGH"):
+                selector = f"{prefix}-{unsupported}"
+                with self.subTest(selector=selector):
+                    self.assertEqual(model_catalog.BUILTIN_MODEL_CATALOG.matches(selector), ())
+            for api in ("gemini-legacy", "codex", "responses", "messages", "chat-completions", "claude-relay"):
+                self.assertIsNone(get_model_spec(api, prefix))
+
     def test_unknown_models_and_other_profiles_do_not_inherit_presets(self):
         self.assertEqual(tuple(spec.name for spec in list_model_specs("chat-completions")),
                          ("inkling-2-small",))
@@ -489,7 +539,7 @@ class ModelCatalogTests(unittest.TestCase):
                            "urllib.request.urlopen"):
                 stack.enter_context(mock.patch(target, side_effect=AssertionError("unexpected effect")))
             module_spec.loader.exec_module(module)
-            self.assertEqual(len(module.list_model_specs()), 91)
+            self.assertEqual(len(module.list_model_specs()), 97)
             self.assertEqual(
                 module.get_model_spec("codex", "muse-spark-1.3").endpoint.auth,
                 "env:META_API_KEY",
