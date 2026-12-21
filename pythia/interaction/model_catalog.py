@@ -1398,8 +1398,8 @@ _GEMINI_4_CARBON = ModelSpec(
     extra_sample_params=_GEMINI_THOUGHT_SUMMARIES,
 )
 _GEMINI_4_HELIUM = ModelSpec(
-    name="gemini-4-helium",
-    aliases=("gemini-helium",),
+    name="gemini-helium",
+    aliases=("gemini-4-helium",),
     endpoint=replace(_GEMINI_INTERACTIONS, model="gemini-helium"),
     limits=_GEMINI_4_LIMITS,
     source=(

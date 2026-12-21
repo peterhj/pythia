@@ -23,24 +23,24 @@ its credential:
 | `gemini-4-neon-xhigh` | `gemini-4-neon` | `xhigh` |
 | `gemini-4-carbon` | `gemini-4-carbon` | The model's default, `medium` |
 | `gemini-4-carbon-high` | `gemini-4-carbon` | `high` |
-| `gemini-4-helium` (alias `gemini-helium`) | `gemini-helium` | The model's default, `high` |
-| `gemini-4-helium-minimal` (alias `gemini-helium-minimal`) | `gemini-helium` | `minimal` |
-| `gemini-4-helium-low` (alias `gemini-helium-low`) | `gemini-helium` | `low` |
-| `gemini-4-helium-medium` (alias `gemini-helium-medium`) | `gemini-helium` | `medium` |
-| `gemini-4-helium-high` (alias `gemini-helium-high`) | `gemini-helium` | `high` |
-| `gemini-4-helium-xhigh` (alias `gemini-helium-xhigh`) | `gemini-helium` | `xhigh` |
+| `gemini-helium` (alias `gemini-4-helium`) | `gemini-helium` | The model's default, `high` |
+| `gemini-helium-minimal` (alias `gemini-4-helium-minimal`) | `gemini-helium` | `minimal` |
+| `gemini-helium-low` (alias `gemini-4-helium-low`) | `gemini-helium` | `low` |
+| `gemini-helium-medium` (alias `gemini-4-helium-medium`) | `gemini-helium` | `medium` |
+| `gemini-helium-high` (alias `gemini-4-helium-high`) | `gemini-helium` | `high` |
+| `gemini-helium-xhigh` (alias `gemini-4-helium-xhigh`) | `gemini-helium` | `xhigh` |
 
 ```sh
-python3 -m pythia.interaction.cli --model gemini-4-helium
-python3 -m pythia.interaction.cli --model gemini-4-helium-xhigh
+python3 -m pythia.interaction.cli --model gemini-helium
+python3 -m pythia.interaction.cli --model gemini-helium-xhigh
 python3 -m pythia.interaction.cli --model gemini-4-hydrogen
 python3 -m pythia.interaction.cli --model gemini-4-neon-xhigh
 python3 -m pythia.interaction.cli --model gemini-4-carbon-high
 ```
 
 Helium has presets for all five of its levels (`minimal`, `low`, `medium`,
-`high`, and `xhigh`), and each `gemini-4-helium*` selector also accepts its
-`gemini-helium*` alias. Hydrogen and Neon take `low`, `medium`, `high`, and
+`high`, and `xhigh`), and each `gemini-helium*` selector also accepts its
+`gemini-4-helium*` alias. Hydrogen and Neon take `low`, `medium`, `high`, and
 `xhigh` (no `minimal`), and Carbon takes `low`, `medium`, and `high` (no
 `minimal` or `xhigh`), each with a preset at its highest level. None takes
 `max`. The suffix sets `generation_config.thinking_level`; without one, Pythia

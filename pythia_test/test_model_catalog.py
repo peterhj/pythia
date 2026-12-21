@@ -390,7 +390,7 @@ class ModelCatalogTests(unittest.TestCase):
         # No preset is a generateContent one: a name selects one API.
         self.assertEqual(list_model_specs("gemini-legacy"), ())
 
-    def test_gemini_4_helium_presets_cover_all_five_levels_and_gemini_helium_aliases(self):
+    def test_gemini_helium_presets_cover_all_five_levels_and_gemini_4_helium_aliases(self):
         limits = ModelLimits(
             auto_compaction_context_tokens=983_040, max_context_tokens=1_048_576,
             max_output_tokens=65_536,
@@ -402,20 +402,20 @@ class ModelCatalogTests(unittest.TestCase):
                 "gemini-4-hydrogen", "gemini-4-hydrogen-xhigh",
                 "gemini-4-neon", "gemini-4-neon-xhigh",
                 "gemini-4-carbon", "gemini-4-carbon-high",
-                "gemini-4-helium", *(f"gemini-4-helium-{level}" for level in levels),
+                "gemini-helium", *(f"gemini-helium-{level}" for level in levels),
             ),
         )
-        base = get_model_spec("gemini-interactions", "gemini-4-helium")
+        base = get_model_spec("gemini-interactions", "gemini-helium")
         self.assertEqual(base.endpoint, EndpointSpec(
             "gemini-interactions", model_catalog.GEMINI_INTERACTIONS_API_URL,
             model="gemini-helium", auth="env:GEMINI_API_KEY",
         ))
         self.assertEqual(base.limits, limits)
-        self.assertEqual(base.aliases, ("gemini-helium",))
+        self.assertEqual(base.aliases, ("gemini-4-helium",))
         self.assertTrue(base.source)
         for suffix, level in (("", None), *((f"-{lvl}", lvl) for lvl in levels)):
-            canonical = f"gemini-4-helium{suffix}"
-            alias = f"gemini-helium{suffix}"
+            canonical = f"gemini-helium{suffix}"
+            alias = f"gemini-4-helium{suffix}"
             with self.subTest(canonical=canonical):
                 spec = get_model_spec("gemini-interactions", canonical)
                 self.assertIs(spec.endpoint, base.endpoint)
@@ -432,7 +432,7 @@ class ModelCatalogTests(unittest.TestCase):
                     self.assertIs(get_model_spec("gemini-interactions", selector), spec)
                     self.assertIs(get_model_spec("gemini", selector), spec)
                     self.assertIs(interaction.BUILTIN_MODEL_CATALOG.bind(None, f" {selector} ").spec, spec)
-        for prefix in ("gemini-4-helium", "gemini-helium"):
+        for prefix in ("gemini-helium", "gemini-4-helium"):
             for unsupported in ("max", "none", "ultra", "XHIGH"):
                 selector = f"{prefix}-{unsupported}"
                 with self.subTest(selector=selector):
