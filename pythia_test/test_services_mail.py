@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import ast
+import json
 import os
 import stat
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
 from pythia.interaction import migrate_home
 from pythia.interaction._save_lock import take as take_save_lock
 from pythia.interaction.loop.icron import Icron
-from pythia.interaction.mail import MailError, MailService, default_mail_path, mail_help
+from pythia.interaction.mail import (
+    MailError,
+    MailService,
+    _read_header_block,
+    default_mail_path,
+    mail_help,
+)
 from pythia.interaction.registry import (
     RegistryError,
     default_registry_path,
@@ -158,6 +167,74 @@ class MailTests(unittest.TestCase):
         self.assertNotEqual(a.filename, b.filename)
         self.assertEqual(self.bob.read(a).body, "1\n")
         self.assertEqual(self.bob.read(b).body, "2\n")
+
+    def test_positional_args_and_help_polling_snippet(self):
+        base = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+        with mock.patch("pythia.interaction.mail.datetime") as dt:
+            dt.now.side_effect = [base + timedelta(seconds=i) for i in range(3)]
+            h1 = self.alice.send("bob", "One", "1\n")
+            h2 = self.alice.send("bob", "Two", "2\n")
+            h3 = self.alice.send("bob", "Three", "3\n")
+        self.assertEqual([h.filename for h in self.bob.unread("bob")], [h1.filename, h2.filename, h3.filename])
+        self.assertEqual([h.filename for h in self.bob.list("bob", 2)], [h2.filename, h3.filename])
+        with self.assertRaises(MailError):
+            self.bob.list(10)  # type: ignore[arg-type]
+        help_text = mail_help(self.bob)
+        self.assertIn("every >= 30 s", help_text)
+        poll_line = next(line.strip() for line in help_text.splitlines() if line.strip().startswith('{"call":'))
+        payload = json.loads(poll_line)
+        self.assertEqual(payload["call"], "schedule(every=120)")
+        compile(payload["code"], "<mail-poll>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        self.assertIn("_mail_notified", payload["code"])
+        self.assertIn("map(str, new)", payload["code"])
+
+    def test_prefilter_skips_irrelevant_headers_without_false_negatives(self):
+        # Messages bob should never need to open when caught up, plus older bob mail.
+        base = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+        with mock.patch("pythia.interaction.mail.datetime") as dt:
+            dt.now.side_effect = [base + timedelta(seconds=i) for i in range(7)]
+            b1 = self.alice.send("bob", "First", "1\n")
+            self.alice.send("carol", "Not bob", "c\n")
+            bob2 = self.alice.send("bob-2", "Prefix collision", "b2\n")
+            all_caps = self.alice.send("all-caps", "All prefix collision", "ac\n")
+            bcast = self.bob.send("all", "Own broadcast", "from bob\n")
+            b2 = self.alice.send("bob", "Second", "2\n")
+            b3 = self.alice.send("bob", "Third", "3\n")
+        # Legacy recipient ending in -<4hex>.
+        legacy_hex = "20261201T000000Z-alice-to-dev-abcd.md"
+        (self.mail_dir / legacy_hex).write_text(
+            "From: alice\nTo: dev-abcd\nDate: 2026-12-01T00:00:00Z\nSubject: Hex\n\nBody.\n",
+            encoding="utf-8",
+        )
+        dev_hex = MailService(self.mail_dir, me="dev-abcd")
+        self.assertEqual([h.filename for h in dev_hex.unread()], [legacy_hex, bcast.filename])
+        # Prefix collisions excluded accurately by To: header.
+        all_only = MailService(self.mail_dir, me="all")
+        self.assertEqual([h.subject for h in all_only.list("all")], ["Own broadcast"])
+        # list("bob", 2) only opens newest 2 matching files (plus optional prefix collision if newer).
+        opened = []
+        orig = _read_header_block
+
+        def spy(path: Path):
+            opened.append(path.name)
+            return orig(path)
+
+        with mock.patch("pythia.interaction.mail._read_header_block", side_effect=spy):
+            recent = self.bob.list("bob", 2)
+        self.assertEqual([h.filename for h in recent], [b2.filename, b3.filename])
+        self.assertEqual(len(opened), 2)
+        self.assertNotIn(b1.filename, opened)
+        # After marking read, unread() skips seen, other recipients, and own broadcast;
+        # only prefix-ambiguous filenames (bob-2, all-caps) still require header checks.
+        self.bob.mark_read("all")
+        opened.clear()
+        with mock.patch("pythia.interaction.mail._read_header_block", side_effect=spy):
+            self.assertEqual(self.bob.unread(), ())
+        self.assertEqual(set(opened), {bob2.filename, all_caps.filename})
+        # Hyphenated recipient with topic still matches cleanly.
+        h_topic = self.alice.send("dev-2", "Topic", "t\n", topic="gpu-lock")
+        dev2 = MailService(self.mail_dir, me="dev-2")
+        self.assertEqual({h.filename for h in dev2.unread()}, {bcast.filename, h_topic.filename})
 
 
 class MigrationAndFallbackTests(unittest.TestCase):
