@@ -37,6 +37,7 @@ class DefaultEnvironment(Environment):
         enable_apply_patch: bool = True,
         enable_update_plan: bool = True,
         on_plan_update: Optional[Callable[[PlanState], None]] = None,
+        leading_tools: Iterable[Tool] = (),
         extra_tools: Iterable[Tool] = (),
     ) -> None:
         for field_name, value in (
@@ -49,6 +50,7 @@ class DefaultEnvironment(Environment):
             if not isinstance(value, bool):
                 raise TypeError(f"{field_name} must be a bool")
 
+        leading_tools = tuple(leading_tools)
         extra_tools = tuple(extra_tools)
         root = Path(cwd).expanduser().resolve()
         self._workspace_policy = WorkspacePolicy(enable_workspace)
@@ -79,7 +81,7 @@ class DefaultEnvironment(Environment):
                 )
             )
         try:
-            super().__init__(tools=(*tools, *extra_tools))
+            super().__init__(tools=(*leading_tools, *tools, *extra_tools))
         except Exception:
             self.close()
             raise

@@ -44,8 +44,9 @@ class _WikiCase(unittest.TestCase):
 
 class WhereTests(unittest.TestCase):
     def test_the_option_then_the_environment_then_the_default(self):
-        home = Path.home() / ".pythia" / "wiki"
-        with mock.patch.dict(os.environ):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
+            home = Path(tmp) / ".pythia" / "interaction" / "wiki"
             os.environ.pop("PYTHIA_WIKI", None)
             self.assertEqual(wiki_path(), home)
             self.assertEqual(wiki_path("/srv/notes"), Path("/srv/notes"))

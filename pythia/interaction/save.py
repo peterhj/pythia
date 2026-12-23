@@ -161,6 +161,8 @@ def _interaction_item_to_dict(item: InteractionItem, *, include_timestamp: bool)
             }
             for spec in item.specs
         ]
+        if item.aci_version is not None:
+            encoded["aci_version"] = item.aci_version
     elif isinstance(item, Message):
         if isinstance(item.content, str):
             encoded.update(role=item.role, content=item.content)
@@ -469,8 +471,11 @@ def _decode_interaction_item(mapping: Mapping[str, Any], item_type: str) -> Inte
                 ))
             except (TypeError, ValueError) as exc:
                 raise SaveError(f"tools.specs[{index}]: {exc}") from exc
+        aci_version = mapping.get("aci_version")
+        if aci_version is not None and (type(aci_version) is not int or aci_version < 0):
+            raise SaveError("tools.aci_version must be a nonnegative integer")
         try:
-            return Tools(tuple(decoded))
+            return Tools(tuple(decoded), aci_version=aci_version)
         except (TypeError, ValueError) as exc:
             raise SaveError(f"tools.specs: {exc}") from exc
     if item_type == "message":

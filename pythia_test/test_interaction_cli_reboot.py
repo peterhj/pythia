@@ -21,6 +21,7 @@ from pythia.interaction import Icron, Init, InteractionConfig, InteractionConfig
 from pythia.interaction import InteractionContext, MediaPart, Message, ModelSample, ModelSampleBoundary
 from pythia.interaction import SampleMetadata, TokenUsage, Tool, ToolCall, ToolOutcome, ToolResult
 from pythia.interaction import ToolSpec, Tools, TurnSummary, UserInteractionBoundary, UserToolCall
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import UserToolResult, cli, demo, load_interaction_save
 from pythia.interaction import save_interaction_save
 from pythia.interaction._cli_editor import Editor
@@ -510,14 +511,14 @@ class _RebootCase(unittest.IsolatedAsyncioTestCase):
     def _resumable(self):
         """A finished turn whose usage is over a threshold of 100 tokens."""
         seed_cli_save(self.path, InteractionContext((
-            Init("saved"), Tools(), Message("user", "old request"), UserInteractionBoundary(),
+            Init("saved"), Tools(aci_version=ACI_VERSION), Message("user", "old request"), UserInteractionBoundary(),
             Message("assistant", "old answer"), SampleMetadata(TokenUsage(90, 10, 100, 20)),
             ModelSampleBoundary(), TurnSummary(sample_count=1, context_tokens=100))))
 
     def _compacted(self, protocol="coldstart"):
         """A finished turn, then /compact's checkpoint (a coldstart one by default)."""
         call = ToolCall("compact", "user_1", "{}")
-        original = (Init("saved"), Tools(), Message("user", "old query"),
+        original = (Init("saved"), Tools(aci_version=ACI_VERSION), Message("user", "old query"),
                     UserInteractionBoundary(), Message("assistant", "old answer"),
                     ModelSampleBoundary(), TurnSummary(sample_count=1), UserToolCall(call),
                     UserToolResult(ToolResult("user_1", "compacted")),
@@ -948,7 +949,7 @@ class RebootFlowTests(_RebootCase):
 class RestartedCLITests(_RebootCase):
     def _unfinished(self):
         """A turn that a reboot ended after its tool batch."""
-        original = (Init("saved"), Tools(), Message("user", "old query"),
+        original = (Init("saved"), Tools(aci_version=ACI_VERSION), Message("user", "old query"),
                     UserInteractionBoundary(), ToolCall("probe", "p1", "{}"),
                     ModelSampleBoundary(), ToolResult("p1", "probed"))
         seed_cli_save(self.path, InteractionContext(original))

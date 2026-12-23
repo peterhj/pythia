@@ -18,6 +18,7 @@ import unittest
 from pythia.interaction import CompactionMetadata, CompactionResult, ContextPrefix, Environment
 from pythia.interaction import Init, InteractionContext, Message, ModelFailure, ModelSampleBoundary
 from pythia.interaction import SampleMetadata, TokenUsage, ToolCall, ToolResult, Tools, TurnSummary
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import UserInteractionBoundary, UserToolCall, UserToolResult, cli
 from pythia.interaction import load_interaction_save
 from pythia_test.interaction_helpers import full_log, patch_compaction, seed_cli_save
@@ -34,20 +35,20 @@ _RESUMED = ("Note: resumed save ends with /compact's coldstart pointer, which th
 
 def _finished():
     """A turn that ended with a final answer."""
-    return (Init("saved"), Tools(), Message("user", "old request"), UserInteractionBoundary(),
+    return (Init("saved"), Tools(aci_version=ACI_VERSION), Message("user", "old request"), UserInteractionBoundary(),
             Message("assistant", "old answer"), SampleMetadata(TokenUsage(90, 10, 100, 20)),
             ModelSampleBoundary(), TurnSummary(sample_count=1, context_tokens=100))
 
 
 def _failed():
     """A turn whose sample failed: its next step would be a sample."""
-    return (Init("saved"), Tools(), Message("user", "old request"), UserInteractionBoundary(),
+    return (Init("saved"), Tools(aci_version=ACI_VERSION), Message("user", "old request"), UserInteractionBoundary(),
             ModelFailure("ModelTransportError", "timed out"))
 
 
 def _yielded():
     """A turn that main ended with icron's yield: a wake-up resumes it."""
-    return (Init("saved"), Tools(), Message("user", "old request"), UserInteractionBoundary(),
+    return (Init("saved"), Tools(aci_version=ACI_VERSION), Message("user", "old request"), UserInteractionBoundary(),
             ToolCall("icron", "call_1", '{"action": "yield", "note": "Wait for CI."}'),
             ModelSampleBoundary(), ToolResult("call_1", "Yielded."), TurnSummary(sample_count=1))
 

@@ -542,7 +542,7 @@ class CLIIntegrationTests(unittest.TestCase):
                                 call_id="c1",
                                 arguments_json=json.dumps({
                                     "call": "exec(wait=10)",
-                                    "code": "print(await hydrogen_google_search('Euro 2024 winner'))",
+                                    "code": "print(await services.hydrogen_google_search('Euro 2024 winner'))",
                                 }),
                             ),
                         ),
@@ -1046,7 +1046,7 @@ class HistoryLogTests(unittest.TestCase):
                                     call_id=f"c-{query_text}",
                                     arguments_json=json.dumps({
                                         "call": "exec(wait=10)",
-                                        "code": f"print(await hydrogen_google_search({query_text!r}))",
+                                        "code": f"print(await services.hydrogen_google_search({query_text!r}))",
                                     }),
                                 ),
                             ),

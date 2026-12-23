@@ -1,7 +1,7 @@
 """The node's root contexts, from its registry, and their logs' line indexes.
 
 The node server shows root contexts only: those that the node's registry
-lists (``pythia/interaction/registry.py``), ``~/.pythia/root/`` by default,
+lists (``pythia/interaction/registry.py``), ``~/.pythia/interaction/`` by default,
 each by its short number. A root is a CLI save, registered where it is: its
 full log, ``PREFIX._private/context.jsonl``, is the context, and its save log
 and summary go with it. A second number that names a root is left out, and

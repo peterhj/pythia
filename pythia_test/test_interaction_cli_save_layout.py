@@ -23,6 +23,7 @@ from pythia.interaction import (
     UserToolCall, UserToolResult, cli, interaction_item_to_dict, load_interaction_save,
     save_interaction_save,
 )
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import _cli_save
 from pythia.interaction._cli_save import (
     CliSave, CliSaveError, CliSaveWriter, check_cli_save, cli_save_exists, full_log_path,
@@ -48,7 +49,7 @@ _REASONING = Reasoning(f"{_SECRET} text", (f"{_SECRET} summary",),
                        encrypted_content=f"{_SECRET}-cipher")
 _SIGNED = Reasoning(f"{_SECRET} thinking", content_signature=f"{_SECRET}-signature")
 # A finished turn with reasoning on its fifth line.
-_HISTORY = (Init("session"), Tools(), Message("user", "question"), UserInteractionBoundary(),
+_HISTORY = (Init("session"), Tools(aci_version=ACI_VERSION), Message("user", "question"), UserInteractionBoundary(),
             _REASONING, Message("assistant", "answer"), ModelSampleBoundary(),
             TurnSummary(sample_count=1))
 _NIL = b'{"type": "nil"}\n'
@@ -1133,7 +1134,7 @@ class CLISaveLayoutTests(_ControllerTestCase):
 
     async def test_claude_relay_thinking_shows_whole_in_the_sessions_own_lines(self):
         seed_cli_save(self.path, InteractionContext((
-            Init("old"), Tools(), Message("user", "q"), UserInteractionBoundary(),
+            Init("old"), Tools(aci_version=ACI_VERSION), Message("user", "q"), UserInteractionBoundary(),
             Reasoning("EARLIER"), Message("assistant", "a"), ModelSampleBoundary(),
             TurnSummary(sample_count=1))))
         model = _Model(self.path, ModelSample(items=(Reasoning("NOW"),

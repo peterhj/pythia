@@ -13,6 +13,8 @@ import unittest
 from unittest import mock
 
 from pythia.interaction import Icron, cli, demo
+from pythia.interaction.aci import ACI_VERSION
+from pythia.interaction.services import SERVICES_NAME, SERVICES_SENTENCE, Services
 from pythia.interaction import (
     Environment, Init, Instructions, Message, InteractionContext, ModelSample,
     ToolCall, ToolResult, Tools, TurnSummary, UserInteractionBoundary,
@@ -112,6 +114,10 @@ class SaveArgumentTests(_SavePathTestCase):
         self.assertIsNone(cli_args.pop("rebooted"))
         self.assertIsNone(cli_args.pop("registry"))
         self.assertIsNone(cli_args.pop("wiki"))
+        self.assertIsNone(cli_args.pop("mail"))
+        self.assertIsNone(cli_args.pop("mail_name"))
+        self.assertIsNone(cli_args.pop("motd"))
+        self.assertEqual(cli_args.pop("migrate_aci_v1"), "off")
         self.assertIsNone(cli_args.pop("session"))
         self.assertIsNone(cli_args.pop("context"))
         self.assertFalse(cli_args.pop("list_roots"))
@@ -243,9 +249,13 @@ class SaveEntrypointTests(_SavePathTestCase):
                 self.reset()
                 with demo.DefaultEnvironment(cwd=self.workspace) as environment:
                     specs = environment.tool_specs
-                if frontend is cli:  # the CLI adds icron's tool, on by default
-                    specs = (*specs, Icron().tool().spec)
-                snapshot = Tools(specs)
+                if frontend is cli:  # the CLI puts icron (with services) first
+                    icron = Icron()
+                    services = Services()
+                    icron.provide(SERVICES_NAME, services, sentence=SERVICES_SENTENCE,
+                                  reference=services.help)
+                    specs = (icron.tool().spec, *specs)
+                snapshot = Tools(specs, aci_version=ACI_VERSION if frontend is cli else None)
                 save_interaction_save(self.selected, InteractionContext((*_COMPLETED, snapshot)))
                 before = self.selected.read_bytes()
                 code, model, terminal, printed = self._main(frontend, ["--resume"], samples=())
@@ -314,7 +324,8 @@ class SaveEntrypointTests(_SavePathTestCase):
                 received = model.calls[0][0].items
                 self.assertEqual(received[:len(original)], original)
                 result = received[-5]
-                self.assertEqual(received[-4], Tools(model.calls[0][1]))
+                expected_aci = ACI_VERSION if frontend is cli else None
+                self.assertEqual(received[-4], Tools(model.calls[0][1], aci_version=expected_aci))
                 self.assertEqual(result.call_id, _PLAN_CALL.call_id)
                 self.assertEqual(result.success, frontend is demo)
                 if frontend is cli:
@@ -334,7 +345,10 @@ class SaveEntrypointTests(_SavePathTestCase):
                     frontend, ["--resume", "--instructions", "override"],
                 )
                 self.assertEqual(code, 0)
-                self.assertEqual(model.calls[0][0].items, (*_COMPLETED, Tools(model.calls[0][1]), Instructions("override")))
+                expected_aci = ACI_VERSION if frontend is cli else None
+                self.assertEqual(model.calls[0][0].items,
+                                 (*_COMPLETED, Tools(model.calls[0][1], aci_version=expected_aci),
+                                  Instructions("override")))
 
     def test_custom_user_tool_recovery_never_dispatches_or_samples(self):
         call = UserToolCall(ToolCall("login", "user_pending", "{}"))

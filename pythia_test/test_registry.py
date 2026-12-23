@@ -141,9 +141,10 @@ class KeyTests(unittest.TestCase):
 
 class RegistryPathTests(unittest.TestCase):
     def test_the_option_then_the_environment_then_the_default(self):
-        with mock.patch.dict(os.environ):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
             os.environ.pop(registry.REGISTRY_ENV, None)
-            self.assertEqual(registry_path(), Path.home() / ".pythia" / "root")
+            self.assertEqual(registry_path(), Path(tmp) / ".pythia" / "interaction")
             self.assertEqual(registry_path("/x/root"), Path("/x/root"))
             self.assertIsNone(registry_path("none"))
             os.environ[registry.REGISTRY_ENV] = "none"
@@ -789,7 +790,7 @@ class CLISessionTests(_CLITestCase):
                 _answer("done"), registry_dir=False,
             )
         self.assertEqual(code, 0, stderr)
-        expected = fake_home / ".pythia" / "root" / "home-sess"
+        expected = fake_home / ".pythia" / "interaction" / "home-sess"
         self.assertTrue(full_log(expected).is_file())
         self.assertIn(f"[cli] Save log: {expected}.jsonl", stderr)
         self.assertIn("[cli] Root context 1 (", stderr)

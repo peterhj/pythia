@@ -2842,7 +2842,7 @@ class OptionTests(WorkspaceTest):
         with mock.patch.dict(os.environ, {"HOME": str(self.ws.tmp), "COLUMNS": "200"}):
             os.environ.pop("PYTHIA_REGISTRY", None)
             self.assertEqual(run_main("--list"),
-                             (0, "There's no registry at ~/.pythia/root/ yet.\n", ""))
+                             (0, "There's no registry at ~/.pythia/interaction/ yet.\n", ""))
             os.environ["PYTHIA_REGISTRY"] = "~/registry"
             status, out, _ = run_main("--list")
             self.assertTrue(out.startswith("Root contexts in ~/registry/: 6,"), out)

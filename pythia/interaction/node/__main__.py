@@ -2,7 +2,7 @@
 
 The root contexts are those that the node's registry lists, wherever their
 saves are: ``--registry``, else the settings' (``config.py``), else
-``$PYTHIA_REGISTRY``, else ``~/.pythia/root``, as the CLI finds it. The glui
+``$PYTHIA_REGISTRY``, else ``~/.pythia/interaction`` (or legacy ``~/.pythia/root``), as the CLI finds it. The glui
 view's settings are kept in ``--store``, else the settings', else
 ``~/.pythia/node``; ``--store none`` keeps nothing. A relative path is taken
 from the launch directory. With ``--stdio``, the server answers on its
@@ -101,7 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--registry", metavar="DIR", default=None, help=(
         "the registry whose root contexts to show, read and never written. A relative "
         "path is from the launch directory (default: the settings' registry, else "
-        "$PYTHIA_REGISTRY, else ~/.pythia/root)"))
+        "$PYTHIA_REGISTRY, else ~/.pythia/interaction)"))
     parser.add_argument("--port", metavar="N", type=port_number, default=None, help=(
         "the port to serve on, on 127.0.0.1 only; 0 picks a free one (default: "
         f"{DEFAULT_PORT})"))

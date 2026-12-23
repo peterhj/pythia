@@ -25,7 +25,7 @@ say: this node's for its own, the remote's for a remote's. ``[node]``'s keys, wh
 options override, each as its option says:
 
 - ``registry = DIR``: the registry whose root contexts to show, or ``none``; else
-  ``$PYTHIA_REGISTRY``, else ``~/.pythia/root``.
+  ``$PYTHIA_REGISTRY``, else ``~/.pythia/interaction``.
 - ``store = DIR``: where the glui view keeps what it keeps, or ``none``, to keep
   nothing; else ``~/.pythia/node``.
 - ``port = N``: the port to serve on, on 127.0.0.1 only, or 0 for a free one; else

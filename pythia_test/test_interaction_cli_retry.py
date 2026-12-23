@@ -21,6 +21,7 @@ from pythia.interaction import (
     ToolResult, ToolSpec, Tools, TurnSummary, UserInteractionBoundary, UserToolCall, UserToolResult,
     cli, load_interaction_save, save_interaction_save,
 )
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import user_tools
 from pythia.interaction._cli_editor import Editor
 from pythia.interaction.claude_relay._mcp import NativeToolRejected
@@ -823,7 +824,7 @@ class RetryControllerTests(_ControllerTestCase):
                          ["old task", "new task"])
 
     async def test_resumed_failure_is_not_retryable_and_prompt_retry_is_literal(self):
-        original = InteractionContext((Init("old"), Tools(), Message("user", "hello"),
+        original = InteractionContext((Init("old"), Tools(aci_version=ACI_VERSION), Message("user", "hello"),
             ModelFailure(category="timeout", message="old failure"), ModelSampleBoundary()))
         seed_cli_save(self.path, original)
         before = self.path.read_bytes()

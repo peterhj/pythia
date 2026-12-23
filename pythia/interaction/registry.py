@@ -1,6 +1,6 @@
 """The registry of root contexts: a node's own index of its saves, by symlinks.
 
-The registry is a directory, ``~/.pythia/root/`` by default, holding symbolic
+The registry is a directory, ``~/.pythia/interaction/`` by default, holding symbolic
 links for registered roots (and optionally named sessions created directly
 there with ``ipythia -S NAME``). A root context's links mirror its save's
 three parts (``_cli_save``), so that its key and its short number each name it as a save
@@ -12,8 +12,8 @@ prefix does:
   /real/path/PREFIX._private``, the private directory, with the full log.
 - ``N.jsonl -> KEY.jsonl``, ``N.summary.md -> KEY.summary.md`` and
   ``N._private -> KEY._private``, for the short number, so that
-  ``~/.pythia/root/14.jsonl`` reads the save log and
-  ``~/.pythia/root/14._private/context.jsonl`` the full log.
+  ``~/.pythia/interaction/14.jsonl`` reads the save log and
+  ``~/.pythia/interaction/14._private/context.jsonl`` the full log.
 
 The save-log links are the registry: their exclusive creates claim keys and
 numbers, and only they are read to decide anything. The other links follow
@@ -74,6 +74,7 @@ _KEY = re.compile(r"context_[0-9a-f]{32}\Z")
 _NUMBER = re.compile(r"[1-9][0-9]*\Z")
 _DIGITS = re.compile(r"[0-9]+\Z")
 _RESERVED_SESSION_SUFFIXES = (PUBLIC_SUFFIX, PRIVATE_SUFFIX, _SUMMARY_SUFFIX, JOURNAL_SUFFIX)
+_RESERVED_SESSION_NAMES = frozenset(("mail", "wiki", "motd"))
 # The fewest hex digits that name a key, as git abbreviates hashes.
 ABBREVIATED_DIGITS = 4
 # --context's handles: a short number or a key, with #1, the root itself.
@@ -149,15 +150,24 @@ class Root:
         return save_prefix_of(self.home)
 
 
+def default_interaction_path() -> Path:
+    return Path.home() / ".pythia" / "interaction"
+
+
 def default_registry_path() -> Path:
-    return Path.home() / ".pythia" / "root"
+    """Default registry directory: ``~/.pythia/interaction``, falling back to a
+    non-symlink legacy ``~/.pythia/root`` directory until migrated."""
+    legacy = Path.home() / ".pythia" / "root"
+    if legacy.exists() and not legacy.is_symlink():
+        return legacy
+    return default_interaction_path()
 
 
 def registry_path(option: Optional[str] = None) -> Optional[Path]:
     """The registry's directory, or None when it's off.
 
     ``option`` (``--registry``), else ``$PYTHIA_REGISTRY``, else
-    ``~/.pythia/root``; ``none`` turns the registry off. A relative path is
+    ``~/.pythia/interaction`` (or legacy ``~/.pythia/root``); ``none`` turns the registry off. A relative path is
     taken from the launch directory.
     """
     value = option if option is not None else os.environ.get(REGISTRY_ENV)
@@ -200,6 +210,11 @@ def validate_session_name(name: str) -> str:
     if not stem or stem.startswith(".") or Path(stem).name != stem or stem in (".", ".."):
         raise RegistryError(f"invalid -S session name: {name!r}")
     folded = stem.casefold()
+    if folded in _RESERVED_SESSION_NAMES:
+        raise RegistryError(
+            f"-S session name {name!r} is reserved for shared state inside the "
+            "interaction directory"
+        )
     for suffix in _RESERVED_SESSION_SUFFIXES:
         if folded.endswith(suffix):
             raise RegistryError(f"-S session name {name!r} must not end with {suffix!r}")

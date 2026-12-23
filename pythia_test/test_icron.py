@@ -905,28 +905,35 @@ class ToolTests(_IcronCase):
         description = self.icron.tool().spec.description
         self.assertEqual([line.split(": ", 1)[0] for line in description.splitlines()
                           if line.startswith("- ")], [
+            "- help(name=None)",
             "- exec(wait=10)",
             "- schedule(message=None, *, after=None, at=None, every=None, count=None)",
-            "- yield_(note)", "- compact(focus=None)", "- cancel(job_id)", "- jobs()", "- help(name=None)"])
-        self.assertIn("(at most 59)", description)
+            "- yield_(note)", "- compact(focus=None)", "- cancel(job_id)", "- jobs()",
+            "- Built-ins",
+            "- Messages from icron arrive like user text",
+            "- Jobs and Python state live only in this process. When done, give a final answer instead of yielding; ask the user for anything only they can provide.",
+        ])
+        self.assertIn("(max 59)", description)
         self.assertIn('  {"code": "import os\\nprint(os.getloadavg())"}', description)
         # The bounds are the instance's.
         narrow = Icron(limits=IcronLimits(max_wait=20))
-        self.assertIn("(at most 20)", narrow.tool().spec.description)
+        self.assertIn("(max 20)", narrow.tool().spec.description)
         self.assertIn("exec's wait up to 20 seconds", narrow.help())
 
     def test_the_text_says_that_code_reaches_main_by_main_resume_or_its_job_s_end(self):
         description = self.icron.tool().spec.description
         self.assertIn('  {"call": "schedule(every=600)", "code": "if await credit_low(): await '
                       'main.resume(\'Credit is low.\')"}', description)
-        for text in (description, self.icron.help(), self.icron.help("schedule")):
+        self.assertIn("Code sends nothing unless it calls main.resume(text); errors always wake "
+                      "you and end the job, while normal code-job ends wake you only while "
+                      "yielded.", description)
+        for text in (self.icron.help(), self.icron.help("schedule")):
             with self.subTest(text=text[:20]):
-                self.assertIn("Code sends you nothing unless it calls main.resume(text); errors "
-                              "in your code always reach you with their output and traceback "
-                              "(ending a failed job), while a code job's normal end reaches you "
-                              "only while you wait in a yield.", text)
-        self.assertIn("It needs something that will resume you: a message job, yours or the "
-                      "user's, or code of yours that calls main.resume(text) or ends.",
+                self.assertIn("Code sends nothing unless it calls main.resume(text); errors "
+                              "always wake you and end the job, while normal code-job ends wake "
+                              "you only while yielded.", text)
+        self.assertIn("end your turn without a final answer once this batch is saved, waiting "
+                      "for a pending job, main.resume(text), or the user.",
                       description)
         self.assertIn("a code job that repeats with no count, and never calls main.resume, "
                       "leaves you waiting until the user writes.", self.icron.help("yield_"))
@@ -1443,10 +1450,13 @@ class RepeatTests(_IcronCase):
                    "firings merge into it only while it waits; cancel a repeat that you no "
                    "longer need.")
         icron = self.icron
-        for text in (icron.tool().spec.description, icron.help(), icron.help("schedule")):
-            with self.subTest(text=text[:20]):
-                self.assertIn(repeats, text)
-                self.assertIn("at `at` (ISO 8601, best with a UTC offset)", text)
+        self.assertIn("Overlapping firings merge (cancel repeats you no longer need).",
+                      icron.tool().spec.description)
+        self.assertIn("ISO 8601, best with UTC offset", icron.tool().spec.description)
+        self.assertIn("Overlapping firings merge (cancel repeats you no longer need).",
+                      icron.help())
+        self.assertIn(repeats, icron.help("schedule"))
+        self.assertIn("ISO 8601, best with UTC offset", icron.help("schedule"))
         schedule = icron.help("schedule")
         self.assertIn("  message: the text it sends you, nonblank, up to 8000 characters. Each "
                       "firing sends it, and while it still waits for delivery, firings merge "
@@ -1535,7 +1545,7 @@ class TextTests(_IcronCase):
 
     def test_the_description_and_help_say_what_text_is(self):
         description = self.icron.tool().spec.description
-        self.assertIn("text, with code, is a string that the code sees as text, as is.",
+        self.assertIn("optional text (exposed raw as text in code).",
                       description)
         self.assertIn("\n  text: the text field of the call whose code runs, from the run's "
                       "start", self.icron.help())
@@ -1564,7 +1574,7 @@ class ProvideTests(_IcronCase):
         self.icron.provide("notes", notes, sentence=sentence,
                            reference=lambda: "notes: a list of yours.")
         icron = self.start()
-        self.assertIn(f"Use asyncio.to_thread for blocking work. {sentence}\n",
+        self.assertIn(f"use asyncio.to_thread for blocking work.\n- {sentence}\n",
                       icron.tool().spec.description)
         self.assertIn(f"  {sentence}", icron.help().splitlines())
         for name in ("notes", " notes.add() ", "notes.add"):

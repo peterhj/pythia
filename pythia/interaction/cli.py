@@ -151,6 +151,7 @@ from ._model_binding_debug import save_debug_model_bindings
 from .registry import Registry
 from .registry import RegistryError
 from .registry import ensure_registry_dir
+from .registry import key_of
 from .registry import registry_path
 from .registry import render_roots
 from .registry import save_prefix_of
@@ -175,12 +176,23 @@ from .user_tools import UserToolIntent
 from .user_tools import create_user_environment
 from .user_tools import parse_user_tool
 from .user_tools import run_config
-from .hydrogen_google_search import ICRON_SENTENCE as HYDROGEN_GOOGLE_SEARCH_SENTENCE
+from .aci import ACI_VERSION
 from .hydrogen_google_search import NAME as HYDROGEN_GOOGLE_SEARCH_NAME
 from .hydrogen_google_search import HydrogenGoogleSearch
 from .hydrogen_google_search import HydrogenGoogleSearchConfig
 from .hydrogen_google_search import hydrogen_google_search_help
 from .hydrogen_google_search import prepare_hydrogen_google_search
+from .mail import MailService
+from .mail import mail_help
+from .mail import mail_path
+from .migrate_home import maybe_migrate as maybe_migrate_home
+from .services import SERVICES_NAME
+from .services import SERVICES_SENTENCE
+from .services import Service
+from .services import ServiceContext
+from .services import Services
+from .services import build_motd
+from .services import motd_path
 from .toolsets import TOOLSET_NAMES
 from .toolsets import resolve_toolset
 from .toolsets import toolset_argument
@@ -188,7 +200,6 @@ from .ui_tool import TOOL_NAME as UI_TOOL_NAME
 from .ui_tool import UiPlugin
 from .ui_tool import UiTool
 from .ui_tool import load_ui_plugin
-from .wiki import ICRON_SENTENCE as WIKI_SENTENCE
 from .wiki import Wiki
 from .wiki import wiki_help
 from .wiki import wiki_path
@@ -3574,7 +3585,7 @@ async def _drive_interaction_body(
     state.reads_files = functools.partial(_reads_files, args=args)
     # /config, /config.json and /quota run at once with these (_UIState).
     state.config, state.args = config, args
-    tools_snapshot = Tools(environment.tool_specs)
+    tools_snapshot = Tools(environment.tool_specs, aci_version=ACI_VERSION)
     # The save log shows reasoning as save_log_reasoning says while each line
     # is written, so a /config change applies from the next line on.
     reasoning = functools.partial(config.get, "save_log_reasoning")
@@ -3635,10 +3646,13 @@ async def _drive_interaction_body(
     writer.on_warning = post_notice
     writer.report_warnings()
     if state.icron is not None:
-        hydrogen_search = state.icron.provided(HYDROGEN_GOOGLE_SEARCH_NAME)
-        set_handler = getattr(hydrogen_search, "set_history_warning_handler", None)
-        if callable(set_handler):
-            set_handler(post_notice)
+        services = state.icron.provided(SERVICES_NAME)
+        if isinstance(services, Services):
+            services.attach(ServiceContext(
+                private_dir=save.private,
+                post_notice=post_notice,
+                headless=state.headless,
+            ))
     if state.closing:
         return
     initial_query = args.prompt
@@ -3665,11 +3679,24 @@ async def _drive_interaction_body(
                 # Once the full log holds the key, so that no link points to
                 # a log without it.
                 await _register_root(context, state, args, save)
-                if tools_snapshot != context.latest_tools():
+                previous_tools = context.latest_tools()
+                if tools_snapshot != previous_tools:
                     # Compare the raw log, not its compacted model projection.
                     # Runtime tools are never restored from these snapshots.
+                    if (existing and previous_tools is not None
+                            and previous_tools.aci_version != tools_snapshot.aci_version):
+                        if previous_tools.aci_version in (None, 0):
+                            state.notice(
+                                f"Note: resumed save predates ACI versioning (now v{ACI_VERSION})."
+                            )
+                        else:
+                            state.notice(
+                                f"Note: resumed save used ACI v{previous_tools.aci_version} "
+                                f"(now v{ACI_VERSION})."
+                            )
                     await _append(context, (tools_snapshot,), state, writer)
-                    state.displays.extend(render_interaction_items((tools_snapshot,)))
+                    if previous_tools is None or previous_tools.specs != tools_snapshot.specs:
+                        state.displays.extend(render_interaction_items((tools_snapshot,)))
                 elif not existing:
                     state.displays.extend(render_interaction_items((tools_snapshot,)))
                 if existing and args.instructions is not None:
@@ -4096,23 +4123,28 @@ def _open_context(args) -> None:
 
 async def _register_root(context, state, args, save) -> None:
     """Register the save's root context in the registry, and say so in one notice;
-    and tell the wiki that icron's code sees, if any, which context it is, as its
-    history records who made a change: its key, its name, and its number, by which
-    a link names it."""
-    wiki = None if state.icron is None else state.icron.provided("wiki")
-    if isinstance(wiki, Wiki):
-        first = context[0] if len(context) else None
-        wiki.author = {"context": first.prefix_id if isinstance(first, Init) else None,
-                       "name": None if save.private is None
-                       else save_prefix_of(save.private).name}
+    and bind the session identity on ``services`` (used by wiki history, mail,
+    and ``help('motd')``)."""
+    services = None if state.icron is None else state.icron.provided(SERVICES_NAME)
+    first = context[0] if len(context) else None
+    identity: dict = {
+        "context": first.prefix_id if isinstance(first, Init) else None,
+        "name": None if save.private is None else save_prefix_of(save.private).name,
+    }
+    if isinstance(services, Services):
+        services.bind_identity(identity)
     path = registry_path(getattr(args, "registry", None))
     if path is None:
         return
     notice, number = await _on_context_thread(state, _registered, path, context, save)
     state.notice(notice)
-    if number is not None and isinstance(wiki, Wiki) and save.private is not None:
-        wiki.me = f"{save_prefix_of(save.private).name} ({number})"
-        wiki.author = {**wiki.author, "number": number}
+    if number is not None and isinstance(services, Services) and save.private is not None:
+        key = first.prefix_id if isinstance(first, Init) else None
+        abbr = None
+        if isinstance(key, str):
+            with suppress(Exception):
+                abbr = Registry(path).abbreviation(key_of(key))
+        services.bind_identity({**identity, "number": number, "key": abbr})
 
 
 def _registered(path: Path, context: InteractionContext,
@@ -4216,9 +4248,10 @@ def _startup_notices(state, args, save, config=None):
         for notice in state.afk.startup_notices():
             state.notice(notice)
     if state.icron is not None:
-        hydrogen_search = state.icron.provided(HYDROGEN_GOOGLE_SEARCH_NAME)
-        if hydrogen_search is not None:
-            state.notice(hydrogen_search.notice(local_tools=has_local_tools))
+        services = state.icron.provided(SERVICES_NAME)
+        if isinstance(services, Services):
+            for notice in services.startup_notices(local_tools=has_local_tools):
+                state.notice(notice)
     if state.ui is not None:
         state.notice(state.ui.notice())
     dropped = None if config is None else config.coldstart_dropped
@@ -4515,6 +4548,17 @@ _DEPRECATED_ICRON_WARNING = (
 )
 
 
+def _migrate_aci_v1_argument(value: str) -> str:
+    folded = value.strip().casefold()
+    if folded in ("off", "none", "false", "0"):
+        return "off"
+    if folded in ("auto", "true", "1"):
+        return "auto"
+    if folded == "force":
+        return "force"
+    raise argparse.ArgumentTypeError("expected auto, force, or off")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = build_parser(
         "Interactive POSIX shell or headless task using Pythia's caller-owned interaction API.",
@@ -4560,7 +4604,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "the registry of root contexts, a directory of symlinks: the CLI registers its "
             "save there by its key, context_ and 32 hex digits, and a short number, and "
             "leaves the save where it is. none turns it off. Launch-only (default: "
-            "$PYTHIA_REGISTRY, else ~/.pythia/root)"
+            "$PYTHIA_REGISTRY, else ~/.pythia/interaction)"
         ),
     )
     parser.add_argument(
@@ -4569,8 +4613,47 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "the wiki: Markdown pages that this node's contexts and its user share, which "
-            "icron's code sees as wiki (help('wiki')). none turns it off. Launch-only "
-            "(default: $PYTHIA_WIKI, else ~/.pythia/wiki)"
+            "icron's code sees as services.wiki (help('services.wiki')). none turns it off. "
+            "Launch-only (default: $PYTHIA_WIKI, else ~/.pythia/interaction/wiki)"
+        ),
+    )
+    parser.add_argument(
+        "--mail",
+        metavar="DIR",
+        default=None,
+        help=(
+            "shared immutable Markdown mail directory, which icron's code sees as "
+            "services.mail (help('services.mail')). none turns it off. Launch-only "
+            "(default: $PYTHIA_MAIL, else ~/.pythia/interaction/mail)"
+        ),
+    )
+    parser.add_argument(
+        "--mail-name",
+        metavar="NAME",
+        default=None,
+        help="mailbox address override for services.mail (default: the save's session name)",
+    )
+    parser.add_argument(
+        "--motd",
+        metavar="PATH",
+        default=None,
+        help=(
+            "optional Markdown file appended to icron's help('motd') orientation text; "
+            "none omits file contents. Launch-only (default: $PYTHIA_MOTD, else "
+            "~/.pythia/interaction/MOTD.md)"
+        ),
+    )
+    parser.add_argument(
+        "--migrate-aci-v1",
+        nargs="?",
+        const="auto",
+        default="off",
+        type=_migrate_aci_v1_argument,
+        metavar="{auto,force,off}",
+        help=(
+            "idempotently migrate ~/.pythia/{root,wiki,mail} to ~/.pythia/interaction/ "
+            "with relative compat symlinks before opening the session. A bare flag means "
+            "auto (waits while session locks are held); force ignores held locks (default: off)"
         ),
     )
     parser.add_argument(
@@ -4580,10 +4663,10 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "create or resume a named session directly in the registry directory "
-            "(~/.pythia/root/ by default, or --registry / $PYTHIA_REGISTRY), in place of "
+            "(~/.pythia/interaction/ by default, or --registry / $PYTHIA_REGISTRY), in place of "
             "--save and --context; resumes an existing save by default (--resume=False "
-            "replaces it). A trailing .jsonl is ignored; numbers and context keys are "
-            "reserved for the registry"
+            "replaces it). A trailing .jsonl is ignored; numbers, context keys, and "
+            "mail/wiki/motd are reserved for the registry"
         ),
     )
     parser.add_argument(
@@ -4735,7 +4818,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=_boolean_argument,
         metavar="{False,True}",
         help=(
-            "experimental: provide hydrogen_google_search in icron, a stateless "
+            "experimental: provide services.hydrogen_google_search in icron, a stateless "
             "gemini-4-hydrogen web-search helper backed by Google Search grounding, "
             "so the main session can search the web without enabling "
             "--endpoint-google-search on the main model (which invalidates Gemini "
@@ -4795,16 +4878,6 @@ def _icron_enabled(args: argparse.Namespace) -> bool:
     return toolset.icron if args.enable_icron is None else args.enable_icron
 
 
-def _add_wiki(icron: Icron, args: argparse.Namespace) -> None:
-    """Give icron's code the wiki, as wiki (wiki.py), unless --wiki, or else
-    $PYTHIA_WIKI, is none: before icron's tool, whose description says so. Once the
-    root context is registered, the wiki knows how a link names it (_register_root)."""
-    path = wiki_path(getattr(args, "wiki", None))
-    if path is not None:
-        wiki = Wiki(path)
-        wiki.origin = code_origin  # who made the code that changes a page, for its history
-        icron.provide("wiki", wiki, sentence=WIKI_SENTENCE, reference=lambda: wiki_help(wiki))
-
 
 def _media_tool(args: argparse.Namespace, cwd: Path,
                 outbox: Optional[Outbox] = None) -> Optional[MediaTool]:
@@ -4841,29 +4914,96 @@ def _hydrogen_google_search_config(
     )
 
 
-def _add_hydrogen_google_search(
+def _setup_services(
     icron: Icron,
-    config: Optional[HydrogenGoogleSearchConfig],
+    args: argparse.Namespace,
+    save: CliSave,
+    hydrogen_search_config: Optional[HydrogenGoogleSearchConfig],
     trace: Optional[DebugTrace],
-    *,
-    history_path: Optional[Path] = None,
-) -> Optional[HydrogenGoogleSearch]:
-    """Give icron's code hydrogen_google_search when enabled: before icron's
-    tool, whose description says so."""
-    if config is None:
-        return None
-    helper = HydrogenGoogleSearch(
-        config,
-        trace=trace,
-        history_path=history_path,
-    )
+) -> Services:
+    """Register the stable ``services`` container and ``help('motd')`` on ``icron``."""
+    services = Services()
     icron.provide(
-        HYDROGEN_GOOGLE_SEARCH_NAME,
-        helper,
-        sentence=HYDROGEN_GOOGLE_SEARCH_SENTENCE,
-        reference=lambda: hydrogen_google_search_help(helper),
+        SERVICES_NAME,
+        services,
+        sentence=SERVICES_SENTENCE,
+        reference=services.help,
     )
-    return helper
+    selected_mail = mail_path(getattr(args, "mail", None))
+    if selected_mail is not None:
+        mailbox = MailService(selected_mail, me=getattr(args, "mail_name", None))
+        services.register(Service(
+            name="mail",
+            value=mailbox,
+            summary="shared immutable Markdown mailbox (unread, list, read, mark_read, send)",
+            reference=lambda: mail_help(mailbox),
+            attach=mailbox.attach,
+            bind_identity=mailbox.bind_identity,
+            motd_line=mailbox.motd_line,
+        ))
+    selected_wiki = wiki_path(getattr(args, "wiki", None))
+    if selected_wiki is not None:
+        wiki = Wiki(selected_wiki)
+        wiki.origin = code_origin
+
+        def bind_wiki(identity) -> None:
+            author = {"context": identity.get("context"), "name": identity.get("name")}
+            number = identity.get("number")
+            if isinstance(number, int):
+                name = identity.get("name")
+                if isinstance(name, str) and name:
+                    wiki.me = f"{name} ({number})"
+                author["number"] = number
+            wiki.author = author
+
+        services.register(Service(
+            name="wiki",
+            value=wiki,
+            summary="shared Markdown wiki pages (start page: Index)",
+            reference=lambda: "Bind wiki = services.wiki.\n" + wiki_help(wiki),
+            bind_identity=bind_wiki,
+        ))
+    if hydrogen_search_config is not None:
+        helper = HydrogenGoogleSearch(
+            hydrogen_search_config,
+            trace=trace,
+            history_path=save.hydrogen_google_search_history_path,
+        )
+
+        def attach_search(ctx: ServiceContext) -> None:
+            helper.set_history_warning_handler(ctx.post_notice)
+
+        def close_search() -> Optional[str]:
+            helper.set_history_warning_handler(None)
+            helper.close()
+            return helper.take_history_warning()
+
+        services.register(Service(
+            name=HYDROGEN_GOOGLE_SEARCH_NAME,
+            value=helper,
+            summary="stateless gemini-4-hydrogen web search with Google Search grounding",
+            reference=lambda: (
+                "Call as await services.hydrogen_google_search(...).\n"
+                + hydrogen_google_search_help(helper)
+            ),
+            attach=attach_search,
+            startup_notices=lambda *, local_tools: (helper.notice(local_tools=local_tools),),
+            close=close_search,
+        ))
+    selected_registry = registry_path(getattr(args, "registry", None))
+    selected_motd = motd_path(getattr(args, "motd", None))
+    icron.provide_help(
+        "motd",
+        lambda: build_motd(
+            services=services,
+            identity=services.identity,
+            registry_dir=selected_registry,
+            mail_dir=None if "mail" in services else selected_mail,
+            wiki_dir=None if "wiki" in services else selected_wiki,
+            motd_file=selected_motd,
+        ),
+    )
+    return services
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -4874,14 +5014,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     model = None
     trace = None
     icron = None
-    hydrogen_search = None
+    services = None
     rebooted = None
     reboot_state = None
     lock = None
+    migration_notice = None
     try:
         if args.list_roots:
             print(_roots_listing(args))
             return 0
+        if (args.migrate_aci_v1 != "off" and args.rebooted != "check"
+                and not args.list_models):
+            migration_notice = maybe_migrate_home(args.migrate_aci_v1)
+            # Attached to save.notices below once the save is opened.
         _open_session(args)  # -S / --context name the save, before anything reads --save
         _open_context(args)
         catalog = frontend_catalog(args)
@@ -4951,6 +5096,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 auto_migrate=args.auto_migrate_save,
                                 reasoning=args.save_log_reasoning)
         lock, save = _locked_save(save)
+        if migration_notice is not None:
+            save = replace(save, notices=(*save.notices, migration_notice))
         trace = (DebugTrace.open_paths(*save.trace_paths, context_id=1, role="main")
                  if args.debug_trace else None)
         try:
@@ -4964,24 +5111,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             lock.note(cwd=str(cwd), model=args.model or initial_model_name(model) or "")
         if _icron_enabled(args):
             icron = Icron()
-            _add_wiki(icron, args)
-            hydrogen_search = _add_hydrogen_google_search(
-                icron,
-                hydrogen_search_config,
-                trace,
-                history_path=save.hydrogen_google_search_history_path,
-            )
+            services = _setup_services(icron, args, save, hydrogen_search_config, trace)
         # The media and ui tools queue in one outbox, under one image cap.
         outbox = Outbox(api=args.model_api)
         media = _media_tool(args, cwd, outbox)
         ui = None if ui_plugin is None else UiTool(ui_plugin, outbox=outbox)
-        tools = (*(() if icron is None else (icron.tool(),)),
-                 *(() if media is None else (media.tool(),)),
+        leading_tools = () if icron is None else (icron.tool(),)
+        tools = (*(() if media is None else (media.tool(),)),
                  *(() if ui is None else (ui.tool(),)))
         environment_manager = (
             DefaultEnvironment(cwd=cwd, enable_workspace=args.enable_workspace,
+                               leading_tools=leading_tools,
                                **({"extra_tools": tools} if tools else {}))
-            if toolset.local_tools else nullcontext(Environment(tools))
+            if toolset.local_tools else nullcontext(Environment((*leading_tools, *tools)))
         )
         with environment_manager as environment:
             if args.headless:
@@ -5003,20 +5145,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(safe_text(f"interaction CLI failed: {exc}"), file=sys.stderr)
         return 1
     finally:
+        service_warnings: tuple = ()
         try:
             try:
                 try:
-                    if hydrogen_search is not None:
-                        hydrogen_search.set_history_warning_handler(None)
-                        hydrogen_search.close()
+                    if services is not None:
+                        service_warnings = services.close()
                 finally:
                     if icron is not None:
                         icron.close()  # idempotent: the run closes it first
             finally:
                 close_model(model)
         finally:
-            if hydrogen_search is not None:
-                warning = hydrogen_search.take_history_warning()
+            for warning in service_warnings:
                 if warning:
                     with suppress(OSError, ValueError):
                         print(warning, file=sys.stderr)

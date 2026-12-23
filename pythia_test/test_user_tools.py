@@ -27,6 +27,7 @@ from pythia.interaction import (
     UserInteractionBoundary, UserToolCall, UserToolResult, load_interaction_save,
     render_interaction_items, save_interaction_save,
 )
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import cli, demo, user_tools
 from pythia.interaction._cli_editor import Editor
 from pythia.interaction.model_config import build_model, supports_account_services
@@ -627,7 +628,7 @@ class UserToolControllerTests(unittest.IsolatedAsyncioTestCase):
         ))
         save_interaction_save(
             self.path,
-            InteractionContext((Init("saved"), Tools(), call)),
+            InteractionContext((Init("saved"), Tools(aci_version=ACI_VERSION), call)),
         )
         self.args.resume = True
         terminal = _Terminal(
@@ -945,7 +946,7 @@ class UserToolControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.calls[0][0].items, model.checkpoints[0])
 
     async def test_resume_unfinished_user_tool_never_executes_and_preserves_model_tail(self):
-        original = (Init("old"), Tools(), Message("assistant", "answer"), TurnSummary(), _records("login")[0])
+        original = (Init("old"), Tools(aci_version=ACI_VERSION), Message("assistant", "answer"), TurnSummary(), _records("login")[0])
         save_interaction_save(self.path, InteractionContext(original))
         self.args.resume = True
         model = _Model(self.path)
@@ -1307,7 +1308,7 @@ class UserToolControllerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_same_account_login_rebinds_without_sampling_or_changing_provider_state(self):
         metadata = SampleMetadata(TokenUsage(), provider_turn_id="turn", provider_turn_state="state")
-        original = (Init("old"), Tools(), Message("assistant", "answer"), metadata, TurnSummary())
+        original = (Init("old"), Tools(aci_version=ACI_VERSION), Message("assistant", "answer"), metadata, TurnSummary())
         save_interaction_save(self.path, InteractionContext(original))
         self.args.resume = True
         model = _Model(self.path)
@@ -1347,7 +1348,7 @@ class UserToolControllerTests(unittest.IsolatedAsyncioTestCase):
     async def test_compact_records_audit_pair_and_installs_checkpoint_atomically(self):
         original = (
             Init("old"),
-            Tools(),
+            Tools(aci_version=ACI_VERSION),
             Message("assistant", "previous answer"),
             TurnSummary(sample_count=1),
         )
@@ -1747,7 +1748,7 @@ class UserToolControllerTests(unittest.IsolatedAsyncioTestCase):
         call = UserToolCall(ToolCall("compact", "user_pending", "{}"))
         original = (
             Init("old"),
-            Tools(),
+            Tools(aci_version=ACI_VERSION),
             Message("assistant", "previous answer"),
             TurnSummary(sample_count=1),
             call,
@@ -1769,7 +1770,7 @@ class UserToolControllerTests(unittest.IsolatedAsyncioTestCase):
     async def test_compact_result_checkpoint_save_failure_is_not_rerun(self):
         original = (
             Init("old"),
-            Tools(),
+            Tools(aci_version=ACI_VERSION),
             Message("assistant", "previous answer"),
             TurnSummary(sample_count=1),
         )
@@ -1894,7 +1895,7 @@ class UserToolControllerTests(unittest.IsolatedAsyncioTestCase):
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "auth needed" else None)
         self.assertEqual(await self.run_cli(None, terminal), 0)
         saved = load_interaction_save(self.path)
-        self.assertEqual(saved.items, (*original, Tools(), Instructions("new instructions")))
+        self.assertEqual(saved.items, (*original, Tools(aci_version=ACI_VERSION), Instructions("new instructions")))
 
 
 if __name__ == "__main__":

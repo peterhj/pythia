@@ -20,6 +20,7 @@ from pythia_test.interaction_helpers import remove_cli_save, seed_cli_save
 from unittest import mock
 
 from pythia.interaction import DefaultEnvironment
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import DEFAULT_REQUEST_TIMEOUT_SECONDS
 from pythia.interaction import CompactionMetadata
 from pythia.interaction import CompactionContextWindowError
@@ -230,6 +231,10 @@ for module in (cli, demo):
             self.assertIsNone(cli_args.pop("prompt_file"))
             self.assertIsNone(cli_args.pop("registry"))
             self.assertIsNone(cli_args.pop("wiki"))
+            self.assertIsNone(cli_args.pop("mail"))
+            self.assertIsNone(cli_args.pop("mail_name"))
+            self.assertIsNone(cli_args.pop("motd"))
+            self.assertEqual(cli_args.pop("migrate_aci_v1"), "off")
             self.assertIsNone(cli_args.pop("session"))
             self.assertIsNone(cli_args.pop("context"))
             self.assertFalse(cli_args.pop("list_roots"))
@@ -456,8 +461,9 @@ for module in (cli, demo):
         environment.assert_called_once()
         options = environment.call_args.kwargs
         self.assertEqual((options["cwd"], options["enable_workspace"]), (root, False))
-        # icron is on by default: its tool comes after the default ones.
-        self.assertEqual([tool.spec.name for tool in options["extra_tools"]], ["icron"])
+        # icron is on by default and leads the tool list.
+        self.assertEqual([tool.spec.name for tool in options["leading_tools"]], ["icron"])
+        self.assertNotIn("extra_tools", options)
 
     def test_main_without_default_tools_does_not_construct_the_runtime(self):
         terminal_stream = SimpleNamespace(isatty=lambda: True)
@@ -622,16 +628,16 @@ class CLIToolsSnapshotTests(_ControllerTestCase):
         terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
         self.assertEqual(await self._run(model, terminal, ["--prompt", "hello"], environment), 0)
         context, runtime_tools, _ = model.calls[0]
-        self.assertEqual(context.items[1], Tools(environment.tool_specs))
+        self.assertEqual(context.items[1], Tools(environment.tool_specs, aci_version=ACI_VERSION))
         self.assertEqual(runtime_tools, environment.tool_specs)
         handler.assert_not_called()
 
     async def test_resume_compares_raw_latest_without_restoring_or_sampling(self):
         handler = mock.Mock(return_value=ToolOutcome("unused"))
         environment = Environment((Tool(ToolSpec("current", "Current tool", {}), handler),))
-        current = Tools(environment.tool_specs)
-        old = Tools((ToolSpec("obsolete", "Old tool", {}),))
-        for previous in (None, current, old, Tools()):
+        current = Tools(environment.tool_specs, aci_version=ACI_VERSION)
+        old = Tools((ToolSpec("obsolete", "Old tool", {}),), aci_version=ACI_VERSION)
+        for previous in (None, current, old, Tools(), Tools(environment.tool_specs)):
             with self.subTest(previous=previous):
                 original = (Init("saved"), *((previous,) if previous is not None else ()),
                             ContextPrefix((Message("assistant", "previous"),)), TurnSummary())
@@ -646,7 +652,8 @@ class CLIToolsSnapshotTests(_ControllerTestCase):
                     self.assertFalse(any("without recorded turn completion" in i.text for i in terminal.items))
                 terminal = _Terminal(lambda t, e, s: t.key("c-d") if s == "idle" else None)
                 self.assertEqual(await self._run(_Model(self.path), terminal, ["--resume"]), 0)
-                self.assertEqual(load_interaction_save(self.path).items, (*expected, Tools()))
+                self.assertEqual(load_interaction_save(self.path).items,
+                                 (*expected, Tools(aci_version=ACI_VERSION)))
         handler.assert_not_called()
 
     async def test_snapshot_checkpoint_failure_blocks_sampling(self):
@@ -829,7 +836,7 @@ class CLIControllerTests(_ControllerTestCase):
         saved = load_interaction_save(self.path)
         self.assertEqual(len(saved.items), 2)
         self.assertIsInstance(saved.items[0], Init)
-        self.assertEqual(saved.items[1], Tools())
+        self.assertEqual(saved.items[1], Tools(aci_version=ACI_VERSION))
 
     async def test_full_input_queue_preserves_unaccepted_draft(self):
         state = cli._UIState(ready=True)
@@ -1186,7 +1193,7 @@ class CLIControllerTests(_ControllerTestCase):
         received = model.calls[0][0]
         self.assertEqual(received.items[:len(original)], original)
         result = received.items[-5]
-        self.assertEqual(received.items[-4], Tools())
+        self.assertEqual(received.items[-4], Tools(aci_version=ACI_VERSION))
         self.assertIsInstance(result, ToolResult)
         self.assertFalse(result.success)
         self.assertEqual(result.call_id, "pending")
@@ -1205,7 +1212,7 @@ class CLIControllerTests(_ControllerTestCase):
         self.assertEqual(await self._run(model, terminal, ["--resume"]), 0)
         saved = load_interaction_save(self.path)
         self.assertEqual(saved.items[:-2], original)
-        self.assertEqual(saved.items[-1], Tools())
+        self.assertEqual(saved.items[-1], Tools(aci_version=ACI_VERSION))
         self.assertEqual(saved.items[-2].call_id, "pending")
         self.assertFalse(saved.items[-2].success)
         self.assertIn("session restart", saved.items[-2].output)
@@ -1221,7 +1228,8 @@ class CLIControllerTests(_ControllerTestCase):
         self.assertEqual(await self._run(
             model, terminal, ["--resume", "--instructions", ""]
         ), 0)
-        self.assertEqual(model.calls[0][0].items, (*original, Tools(), Instructions("")))
+        self.assertEqual(model.calls[0][0].items,
+                         (*original, Tools(aci_version=ACI_VERSION), Instructions("")))
 
     async def test_new_session_replaces_existing_log_and_missing_resume_keeps_query(self):
         for resume in (False, True):
@@ -1241,7 +1249,7 @@ class CLIControllerTests(_ControllerTestCase):
                 context = model.calls[0][0]
                 self.assertNotEqual(context.items[0], Init("old"))
                 self.assertEqual(context.items[1:], (
-                    Tools(),
+                    Tools(aci_version=ACI_VERSION),
                     Message("user", "fresh"), UserInteractionBoundary(),
                 ))
 
@@ -1265,7 +1273,7 @@ class CLIControllerTests(_ControllerTestCase):
         ))
 
     async def test_completed_resume_does_not_repeat_answer_or_summary(self):
-        original = (Init("saved"), Tools(), Message("assistant", "previous"),
+        original = (Init("saved"), Tools(aci_version=ACI_VERSION), Message("assistant", "previous"),
                     ModelSampleBoundary(), TurnSummary(sample_count=1))
         seed_cli_save(self.path, InteractionContext(original))
         terminal = _Terminal(lambda t, e, s: t.submit("/exit") if s == "idle" else None)
@@ -1276,7 +1284,7 @@ class CLIControllerTests(_ControllerTestCase):
         self.assertEqual(model.calls, [])
 
     async def test_resume_is_the_default(self):
-        original = (Init("saved"), Tools(), Message("assistant", "previous"),
+        original = (Init("saved"), Tools(aci_version=ACI_VERSION), Message("assistant", "previous"),
                     ModelSampleBoundary(), TurnSummary(sample_count=1))
         seed_cli_save(self.path, InteractionContext(original))
         terminal = _Terminal(lambda t, e, s: t.submit("/exit") if s == "idle" else None)

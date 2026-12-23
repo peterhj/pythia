@@ -3,7 +3,7 @@ glui view keeps.
 
 ``python3 -m pythia.interaction.node`` serves the root contexts that the
 node's registry lists (``pythia/interaction/registry.py``),
-``~/.pythia/root/`` by default, wherever their saves are, at
+``~/.pythia/interaction/`` by default, wherever their saves are, at
 ``http://127.0.0.1:8765/TOKEN/``, in glui's widgets (``view.py``), whose
 settings it keeps across its runs, in ``~/.pythia/node/`` unless ``--store``
 says otherwise (``store.py``), with a dot before each context that says what

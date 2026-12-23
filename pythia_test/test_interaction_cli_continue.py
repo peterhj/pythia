@@ -9,6 +9,7 @@ from unittest import mock
 from pythia.interaction import Init, InteractionContext, Message, ModelAuthenticationError
 from pythia.interaction import ModelFailure, ModelSample, ModelSampleBoundary, ModelTransportError
 from pythia.interaction import ToolCall, ToolResult, Tools, TurnSummary, UserInteractionBoundary
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import cli, load_interaction_save, save_interaction_save, user_tools
 from pythia.interaction._cli_editor import Editor
 from pythia_test.test_interaction_cli import _ControllerTestCase, _Model, _Terminal, _answer
@@ -82,7 +83,7 @@ class ContinueInputTests(unittest.TestCase):
 
 class ContinueControllerTests(_ControllerTestCase):
     async def test_continue_after_a_restart_samples_the_saved_turn_once(self):
-        original = (Init("old"), Tools(), Message("user", "old query"), UserInteractionBoundary(),
+        original = (Init("old"), Tools(aci_version=ACI_VERSION), Message("user", "old query"), UserInteractionBoundary(),
                     ToolCall("record", "one", "{}"), ModelSampleBoundary())
         seed_cli_save(self.path, InteractionContext(original))
         model = _Model(self.path, _answer("finished"))
@@ -110,12 +111,12 @@ class ContinueControllerTests(_ControllerTestCase):
                       "new message.", notice)
 
     async def test_continue_is_refused_where_the_next_step_is_not_a_sample(self):
-        start = (Init("old"), Tools(), Message("user", "q"), UserInteractionBoundary())
+        start = (Init("old"), Tools(aci_version=ACI_VERSION), Message("user", "q"), UserInteractionBoundary())
         answered = (*start, Message("assistant", "answer"), ModelSampleBoundary())
         for saved, reason in (
                 ((*answered, TurnSummary(sample_count=1)), "the last turn ended"),
                 (answered, "the log ends with assistant text, which may be a final answer"),
-                ((Init("old"), Tools()), "the last turn ended")):
+                ((Init("old"), Tools(aci_version=ACI_VERSION)), "the last turn ended")):
             with self.subTest(reason=reason):
                 seed_cli_save(self.path, InteractionContext(saved))
                 expected = f"[cli] Nothing to continue: {reason}. Enter a query instead."

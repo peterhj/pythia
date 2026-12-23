@@ -31,7 +31,7 @@ Every plain page takes ``?style=NAME``, one of the styles that ``css/``
 holds (``styles.py``); a name that isn't one is a bad request.
 
 The node's wiki, as the CLI finds it (``$PYTHIA_WIKI``, else
-``~/.pythia/wiki``; ``none`` turns it off), shows in the glui view's tabs, at
+``~/.pythia/interaction/wiki``; ``none`` turns it off), shows in the glui view's tabs, at
 ``/TOKEN/w/PATH``; its attachments are at ``/TOKEN/lem/wfile/PATH``, an image as
 one, under a policy that runs nothing, and any other file as a download; and a
 page's plain form is at ``/TOKEN/legacy/w/PATH`` (``wikiview.py``).
@@ -194,7 +194,7 @@ def runs_scripts(csp: Optional[str]) -> bool:
     return False
 
 
-# An App's wiki when none is given: as $PYTHIA_WIKI says, else ~/.pythia/wiki.
+# An App's wiki when none is given: as $PYTHIA_WIKI says, else ~/.pythia/interaction/wiki.
 FROM_ENVIRONMENT = object()
 
 

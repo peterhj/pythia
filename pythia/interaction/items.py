@@ -325,6 +325,7 @@ class Tools:
     """
 
     specs: Tuple[ToolSpec, ...] = ()
+    aci_version: Optional[int] = None
     timestamp: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -340,6 +341,9 @@ class Tools:
                 spec.name, spec.description, _copy_schema(spec.parameters),
             ))
         object.__setattr__(self, "specs", tuple(specs))
+        if self.aci_version is not None:
+            if type(self.aci_version) is not int or self.aci_version < 0:
+                raise ValueError("aci_version must be a nonnegative integer or None")
         _validate_timestamp(self.timestamp)
 
 

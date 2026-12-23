@@ -20,6 +20,7 @@ from pythia.interaction import (
     load_interaction_save, render_interaction_items, resume_interaction_save,
     save_interaction_save,
 )
+from pythia.interaction.aci import ACI_VERSION
 from pythia.interaction import cli
 from pythia.interaction._cli_save import CliSaveError, full_log_path
 from pythia_test.interaction_helpers import patch_saves, real_save
@@ -39,7 +40,7 @@ def _quit_when_idle(terminal, editor, status):
         terminal.key("c-d")
 
 
-_COMPLETE = (Init("prefix"), Tools(), Message("user", "question"), UserInteractionBoundary())
+_COMPLETE = (Init("prefix"), Tools(aci_version=ACI_VERSION), Message("user", "question"), UserInteractionBoundary())
 # A line whose cuts include one inside a multi-byte UTF-8 character.
 _TAIL = _line(Message("assistant", "answer — with ünïcode ✓ " * 3))
 
@@ -313,7 +314,7 @@ class CLIAppendTests(_ControllerTestCase):
         self.assertFalse(any("fails to parse" in item.text for item in terminal.items))
 
     async def test_resumed_query_continues_from_the_complete_items(self):
-        complete = (Init("old"), Tools(), Message("assistant", "previous"), TurnSummary())
+        complete = (Init("old"), Tools(aci_version=ACI_VERSION), Message("assistant", "previous"), TurnSummary())
         save_interaction_save(self.path, InteractionContext(complete))
         durable = self.path.read_bytes()
         self.path.write_bytes(durable + b'{"type": "message", "role": "user", "con')

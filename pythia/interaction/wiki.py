@@ -1,7 +1,7 @@
 """The wiki: Markdown pages that a node's contexts and its user share, as plain
 files in a directory of their own (doc/node-wiki-and-apps-plan.md).
 
-It's ``~/.pythia/wiki/`` by default (``wiki_path``), a tree of Markdown files
+It's ``~/.pythia/interaction/wiki/`` by default (``wiki_path``), a tree of Markdown files
 and their attachments, which Obsidian can open as a vault. A page is a ``.md``
 file, and its path without ``.md`` is its name: ``Projects/Pythia.md`` is the
 page ``Projects/Pythia``; the start page is ``Index``. Names that start with
@@ -140,12 +140,19 @@ def _seconds(since: object) -> float:
 
 
 def default_wiki_path() -> Path:
-    return Path.home() / ".pythia" / "wiki"
+    """Default wiki directory: ``~/.pythia/interaction/wiki``, falling back to a
+    non-symlink legacy ``~/.pythia/wiki`` until migrated."""
+    home = Path.home() / ".pythia"
+    new = home / "interaction" / "wiki"
+    legacy = home / "wiki"
+    if legacy.exists() and not legacy.is_symlink() and not new.exists():
+        return legacy
+    return new
 
 
 def wiki_path(option: Optional[str] = None) -> Optional[Path]:
     """The wiki's directory, or None when it's off: ``option`` (``--wiki``), else
-    ``$PYTHIA_WIKI``, else ``~/.pythia/wiki``; ``none`` turns it off. A relative
+    ``$PYTHIA_WIKI``, else ``~/.pythia/interaction/wiki`` (or legacy ``~/.pythia/wiki``); ``none`` turns it off. A relative
     path is taken from the launch directory."""
     value = option if option is not None else os.environ.get(WIKI_ENV)
     if value is None or not value.strip():

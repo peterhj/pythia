@@ -29,7 +29,7 @@ from pythia.interaction.ui_tool import UiPlugin
 
 
 _CODEX_TOOLS = ["exec_command", "write_stdin", "update_plan", "apply_patch"]
-_DEFAULT_TOOLS = [*_CODEX_TOOLS, "icron"]
+_DEFAULT_TOOLS = ["icron", *_CODEX_TOOLS]
 
 
 class ToolsetSpecTests(unittest.TestCase):
@@ -308,7 +308,7 @@ class ToolsetLaunchTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(seen["tools"], ["icron"])
             self.assertIsNotNone(seen["icron"])
-            self.assertIsNotNone(seen["icron"].provided("hydrogen_google_search"))
+            self.assertIsNotNone(seen["icron"].provided("services").get("hydrogen_google_search"))
             self.assertEqual(future, [])
 
             # --wiki with codex does not silently enable icron or construct Wiki.
