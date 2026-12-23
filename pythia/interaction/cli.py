@@ -177,6 +177,9 @@ from .user_tools import create_user_environment
 from .user_tools import parse_user_tool
 from .user_tools import run_config
 from .aci import ACI_VERSION
+from .hydrogen_google_search import HELIUM_MODEL_SELECTOR
+from .hydrogen_google_search import HELIUM_NAME as HELIUM_GOOGLE_SEARCH_NAME
+from .hydrogen_google_search import HELIUM_OPTION as HELIUM_GOOGLE_SEARCH_OPTION
 from .hydrogen_google_search import NAME as HYDROGEN_GOOGLE_SEARCH_NAME
 from .hydrogen_google_search import HydrogenGoogleSearch
 from .hydrogen_google_search import HydrogenGoogleSearchConfig
@@ -4831,6 +4834,23 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        HELIUM_GOOGLE_SEARCH_OPTION,
+        nargs="?",
+        const=True,
+        default=False,
+        type=_boolean_argument,
+        metavar="{False,True}",
+        help=(
+            "experimental: provide services.helium_google_search in icron, a stateless "
+            "gemini-helium web-search helper backed by Google Search grounding "
+            "(configured optionally by [services.helium_google_search] in "
+            "model-catalog.ini). Requires icron and Gemini credentials (GEMINI_API_KEY, "
+            "or the configured catalog auth). Untrusted web results and per-query search "
+            "billing apply. Launch-only: repeat when resuming. A bare flag means True "
+            "(default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
         "--enable-experimental-ui-plugin",
         nargs="?",
         const=True,
@@ -4899,26 +4919,33 @@ def _ui_plugin(args: argparse.Namespace) -> Optional[UiPlugin]:
     return load_ui_plugin(api=args.model_api, default_tools=resolve_toolset(args).local_tools)
 
 
-def _hydrogen_google_search_config(
+def _google_search_configs(
     args: argparse.Namespace,
     catalog,
-) -> Optional[HydrogenGoogleSearchConfig]:
-    """Validated gemini-4-hydrogen search config for
-    --enable-experimental-hydrogen-google-search. Asked for, it stops the launch
-    when icron or Gemini credentials are unavailable."""
-    if not args.enable_experimental_hydrogen_google_search:
-        return None
-    return prepare_hydrogen_google_search(
-        icron_enabled=_icron_enabled(args),
-        catalog=catalog,
-    )
+) -> Tuple[HydrogenGoogleSearchConfig, ...]:
+    """Validated Google Search service configs for enabled experimental flags."""
+    configs: list = []
+    if args.enable_experimental_hydrogen_google_search:
+        configs.append(prepare_hydrogen_google_search(
+            icron_enabled=_icron_enabled(args),
+            catalog=catalog,
+        ))
+    if getattr(args, "enable_experimental_helium_google_search", False):
+        configs.append(prepare_hydrogen_google_search(
+            icron_enabled=_icron_enabled(args),
+            catalog=catalog,
+            model_selector=HELIUM_MODEL_SELECTOR,
+            service_name=HELIUM_GOOGLE_SEARCH_NAME,
+            option_name=HELIUM_GOOGLE_SEARCH_OPTION,
+        ))
+    return tuple(configs)
 
 
 def _setup_services(
     icron: Icron,
     args: argparse.Namespace,
     save: CliSave,
-    hydrogen_search_config: Optional[HydrogenGoogleSearchConfig],
+    search_configs: Sequence[HydrogenGoogleSearchConfig],
     trace: Optional[DebugTrace],
 ) -> Services:
     """Register the stable ``services`` container and ``help('motd')`` on ``icron``."""
@@ -4963,31 +4990,34 @@ def _setup_services(
             reference=lambda: "Bind wiki = services.wiki.\n" + wiki_help(wiki),
             bind_identity=bind_wiki,
         ))
-    if hydrogen_search_config is not None:
+    for search_config in search_configs:
+        svc_name = search_config.service_name
+        history_path = (
+            save.hydrogen_google_search_history_path
+            if svc_name == HYDROGEN_GOOGLE_SEARCH_NAME
+            else (None if save.private is None else save.private / f"{svc_name}.history.jsonl")
+        )
         helper = HydrogenGoogleSearch(
-            hydrogen_search_config,
+            search_config,
             trace=trace,
-            history_path=save.hydrogen_google_search_history_path,
+            history_path=history_path,
         )
 
-        def attach_search(ctx: ServiceContext) -> None:
-            helper.set_history_warning_handler(ctx.post_notice)
+        def attach_search(ctx: ServiceContext, _helper=helper) -> None:
+            _helper.set_history_warning_handler(ctx.post_notice)
 
-        def close_search() -> Optional[str]:
-            helper.set_history_warning_handler(None)
-            helper.close()
-            return helper.take_history_warning()
+        def close_search(_helper=helper) -> Optional[str]:
+            _helper.set_history_warning_handler(None)
+            _helper.close()
+            return _helper.take_history_warning()
 
         services.register(Service(
-            name=HYDROGEN_GOOGLE_SEARCH_NAME,
+            name=svc_name,
             value=helper,
-            summary="stateless gemini-4-hydrogen web search with Google Search grounding",
-            reference=lambda: (
-                "Call as await services.hydrogen_google_search(...).\n"
-                + hydrogen_google_search_help(helper)
-            ),
+            summary=f"stateless {search_config.endpoint.model} web search with Google Search grounding",
+            reference=lambda _helper=helper: hydrogen_google_search_help(_helper, call_prefix="services."),
             attach=attach_search,
-            startup_notices=lambda *, local_tools: (helper.notice(local_tools=local_tools),),
+            startup_notices=lambda *, local_tools, _helper=helper: (_helper.notice(local_tools=local_tools),),
             close=close_search,
         ))
     selected_registry = registry_path(getattr(args, "registry", None))
@@ -5051,7 +5081,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 and not tool_approval_ui_countdown_applies(args)):
             raise ValueError(_TOOL_APPROVAL_UI_COUNTDOWN_LAUNCH_ERROR)
         ui_plugin = _ui_plugin(args)
-        hydrogen_search_config = _hydrogen_google_search_config(args, catalog)
+        search_configs = _google_search_configs(args, catalog)
         if args.rebooted == "check":
             if not args.headless:
                 importlib.import_module("pythia.term_input")  # the terminal imports it late
@@ -5111,7 +5141,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             lock.note(cwd=str(cwd), model=args.model or initial_model_name(model) or "")
         if _icron_enabled(args):
             icron = Icron()
-            services = _setup_services(icron, args, save, hydrogen_search_config, trace)
+            services = _setup_services(icron, args, save, search_configs, trace)
         # The media and ui tools queue in one outbox, under one image cap.
         outbox = Outbox(api=args.model_api)
         media = _media_tool(args, cwd, outbox)

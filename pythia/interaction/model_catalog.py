@@ -1587,6 +1587,7 @@ class ModelCatalog:
     compaction: CompactionDefaults = field(default_factory=CompactionDefaults)
     display: DisplayDefaults = field(default_factory=DisplayDefaults)
     afk: AfkDefaults = field(default_factory=AfkDefaults)
+    services: Mapping = field(default_factory=dict)
     _index: Mapping = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
@@ -1607,6 +1608,12 @@ class ModelCatalog:
             raise TypeError("catalog display must be DisplayDefaults")
         if not isinstance(self.afk, AfkDefaults):
             raise TypeError("catalog afk must be AfkDefaults")
+        if not isinstance(self.services, MappingABC) or any(
+            not isinstance(key, str) or not key.isidentifier() or key.startswith("_")
+            or not isinstance(value, ModelSpec)
+            for key, value in self.services.items()
+        ):
+            raise TypeError("catalog services must map service names to ModelSpec")
         if (self.compaction.mode is not None
                 and "provider" in _compaction_grammar().compaction_methods(self.compaction.mode)):
             raise ValueError(f"[compaction] mode: {SECTION_PROVIDER_ERROR}")
@@ -1619,6 +1626,7 @@ class ModelCatalog:
             for spec in specs
         }))
         object.__setattr__(self, "auto_models", MappingProxyType(dict(self.auto_models)))
+        object.__setattr__(self, "services", MappingProxyType(dict(self.services)))
 
     def get_model_spec(self, api, name):
         api = _normalize_profile(api)

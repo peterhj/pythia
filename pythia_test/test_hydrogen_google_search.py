@@ -18,6 +18,9 @@ from pythia.interaction.context import InteractionContext
 from pythia.interaction.hydrogen_google_search import (
     DEFAULT_THINKING_LEVEL,
     DEFAULT_TIMEOUT_SECONDS,
+    HELIUM_MODEL_SELECTOR,
+    HELIUM_NAME,
+    HELIUM_OPTION,
     HISTORY_LOG_NAME,
     HISTORY_SCHEMA_VERSION,
     ICRON_SENTENCE,
@@ -34,6 +37,7 @@ from pythia.interaction.hydrogen_google_search import (
     hydrogen_google_search_help,
     prepare_hydrogen_google_search,
 )
+from pythia.interaction.model_catalog_config import parse_model_catalog
 from pythia.interaction.items import Init
 from pythia.interaction.items import Instructions
 from pythia.interaction.items import Message
@@ -1145,6 +1149,99 @@ class HistoryLogTests(unittest.TestCase):
             )
             migrated_lines = migrated.hydrogen_google_search_history_path.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(migrated_lines), 1)
+
+
+class ServiceEndpointConfigTests(unittest.TestCase):
+    def test_helium_allows_minimal_while_hydrogen_rejects_it(self):
+        helium_cfg = prepare_hydrogen_google_search(
+            icron_enabled=True,
+            api_key="k-test",
+            model_selector=HELIUM_MODEL_SELECTOR,
+            service_name=HELIUM_NAME,
+            option_name=HELIUM_OPTION,
+        )
+        self.assertEqual(helium_cfg.service_name, HELIUM_NAME)
+        self.assertEqual(helium_cfg.endpoint.model, "gemini-helium")
+        self.assertEqual(helium_cfg.default_thinking_level, "minimal")
+        self.assertIn("minimal", helium_cfg.thinking_levels)
+        helper = HydrogenGoogleSearch(helium_cfg, opener=_RecordingOpener(_FakeHTTPResponse(SEARCH_RESPONSE)))
+        result = helper.search("test query", thinking_level="minimal")
+        self.assertEqual(result.model, "gemini-helium")
+        self.assertEqual(result.thinking_level, "minimal")
+        help_text = hydrogen_google_search_help(helper, call_prefix="services.")
+        self.assertIn("await services.helium_google_search(", help_text)
+        self.assertIn("asyncio.gather(services.helium_google_search(", help_text)
+        self.assertIn("minimal", help_text)
+        self.assertIn("gemini-helium", help_text)
+        self.assertNotIn("await helium_google_search(", help_text)
+
+        with self.assertRaisesRegex(HydrogenGoogleSearchError, "thinking_level"):
+            prepare_hydrogen_google_search(
+                icron_enabled=True,
+                api_key="k-test",
+                default_thinking_level="minimal",
+            )
+
+    def test_catalog_services_section_reuses_endpoint_keys_and_stays_isolated(self):
+        ini = """
+[catalog]
+version = 4
+
+[services.helium_google_search]
+model = gemini-helium-medium
+endpoint.url = https://proxy.example/v1/interactions
+endpoint.auth = env:CUSTOM_SEARCH_KEY
+endpoint.model = gemini-helium
+timeouts.request_seconds = 45
+
+[services.hydrogen_google_search]
+model = gemini-4-hydrogen
+extra_sample_params.generation_config = {"thinking_level": "high"}
+"""
+        catalog = parse_model_catalog(ini, source="test.ini")
+        self.assertNotIn("helium_google_search", [spec.name for spec in catalog.list_model_specs()])
+        self.assertIn("helium_google_search", catalog.services)
+        with mock.patch.dict(os.environ, {"CUSTOM_SEARCH_KEY": "proxy-k", "GEMINI_API_KEY": "gem-k"}):
+            he = prepare_hydrogen_google_search(
+                icron_enabled=True,
+                catalog=catalog,
+                model_selector=HELIUM_MODEL_SELECTOR,
+                service_name=HELIUM_NAME,
+                option_name=HELIUM_OPTION,
+            )
+            hy = prepare_hydrogen_google_search(
+                icron_enabled=True,
+                catalog=catalog,
+            )
+        self.assertEqual(he.endpoint.url, "https://proxy.example/v1/interactions")
+        self.assertEqual(he.endpoint.api_key, "proxy-k")
+        self.assertEqual(he.endpoint.request_timeout_seconds, 45.0)
+        self.assertEqual(he.default_thinking_level, "medium")
+        self.assertEqual(hy.default_thinking_level, "high")
+
+        # Changing a credentialed endpoint.url without endpoint.auth is rejected.
+        bad_url = """
+[catalog]
+version = 4
+
+[services.helium_google_search]
+endpoint.url = https://proxy.example/v1/interactions
+"""
+        with self.assertRaisesRegex(ValueError, "Invalid model catalog service section"):
+            parse_model_catalog(bad_url, source="bad.ini")
+
+        # Non-gemini-interactions service model is rejected.
+        bad_api = """
+[catalog]
+version = 4
+
+[services.hydrogen_google_search]
+model = gpt-6-luna
+"""
+        bad_cat = parse_model_catalog(bad_api, source="bad-api.ini")
+        with self.assertRaisesRegex(HydrogenGoogleSearchError, "gemini-interactions"):
+            prepare_hydrogen_google_search(icron_enabled=True, catalog=bad_cat)
+
 
 if __name__ == "__main__":
     unittest.main()

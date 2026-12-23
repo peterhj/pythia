@@ -68,6 +68,11 @@ _DECIMAL = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?$")
 AUTO_ROLES = ("main", "watcher", "worker")
 # The sections that aren't models.
 _SETTING_SECTIONS = ("auto", "compaction", "display", "afk")
+_SERVICES_PREFIX = "services."
+_SERVICE_DEFAULT_MODELS = {
+    "hydrogen_google_search": "gemini-4-hydrogen",
+    "helium_google_search": "gemini-helium",
+}
 _COMPACTION_PREFIX = "compaction."
 
 
@@ -382,7 +387,11 @@ def parse_model_catalog(text, *, base=BUILTIN_MODEL_CATALOG, source="user"):
             assumed_version = True
         sections = [section for section in parser.sections() if section != "catalog"]
         sections = [section for section in sections if section not in _SETTING_SECTIONS]
-        if len(sections) > MAX_CATALOG_MODELS or any(not section.startswith("model.") for section in sections):
+        service_sections = [section for section in sections if section.startswith(_SERVICES_PREFIX)]
+        model_sections = [section for section in sections if not section.startswith(_SERVICES_PREFIX)]
+        if (len(model_sections) > MAX_CATALOG_MODELS
+                or len(service_sections) > MAX_CATALOG_MODELS
+                or any(not section.startswith("model.") for section in model_sections)):
             raise ValueError()
     except (configparser.Error, ValueError):
         raise ValueError(f"Invalid model catalog header/INI syntax: {source}") from None
@@ -395,7 +404,7 @@ def parse_model_catalog(text, *, base=BUILTIN_MODEL_CATALOG, source="user"):
     origins = dict(base.origins)
     seen = set()
     renamed = {}  # deprecated key -> sections that use it
-    for section in sections:
+    for section in model_sections:
         # Name the replacement rather than failing as a generic unknown field.
         if any(key.startswith("messages.") for key in parser[section]):
             raise ValueError(
@@ -431,7 +440,7 @@ def parse_model_catalog(text, *, base=BUILTIN_MODEL_CATALOG, source="user"):
             raise ValueError(f"Invalid model catalog entry {section!r} in {source}") from None
     try:
         catalog = ModelCatalog(tuple(specs.values()), origins, compaction=base.compaction,
-                               display=base.display, afk=base.afk)
+                               display=base.display, afk=base.afk, services=base.services)
     except ValueError:
         raise ValueError(f"Model catalog selector/alias collision in {source}") from None
     if parser.has_section("auto"):
@@ -446,6 +455,12 @@ def parse_model_catalog(text, *, base=BUILTIN_MODEL_CATALOG, source="user"):
             parser["display"], catalog.display, source))
     if parser.has_section("afk"):
         catalog = replace(catalog, afk=_afk_section(parser["afk"], catalog.afk, source))
+    if service_sections:
+        service_specs = dict(catalog.services)
+        for section in service_sections:
+            name, spec = _service_entry(section, parser[section], catalog, source)
+            service_specs[name] = spec
+        catalog = replace(catalog, services=service_specs)
     if assumed_version:
         warnings.warn(
             f"Model catalog {source!r} does not specify a version; assuming latest "
@@ -469,6 +484,51 @@ def _listing(sections):
     names = [f"[{section}]" for section in sections]
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
+
+def _service_entry(section, values, catalog, source):
+    """Parse ``[services.<name>]`` reusing model-entry ``endpoint.*`` validation."""
+    name = section.removeprefix(_SERVICES_PREFIX)
+    if not name.isidentifier() or name.startswith("_"):
+        raise ValueError(f"Invalid model catalog service section {section!r} in {source}")
+    fields = dict(values)
+    if "override" in fields:
+        raise ValueError(f"Invalid model catalog service section {section!r} in {source}: "
+                         "override is not used in [services.*]")
+    raw_model = fields.pop("model", None)
+    try:
+        selector = _text(raw_model) if raw_model is not None else None
+        if raw_model is not None and (selector is None or not selector.strip()):
+            raise _FieldError("model must be nonblank text")
+        if selector is None:
+            selector = _SERVICE_DEFAULT_MODELS.get(name)
+        api = None
+        if "endpoint.api" in fields:
+            parsed_api = _text(fields["endpoint.api"])
+            if parsed_api is None:
+                raise ValueError("endpoint.api cannot be null.")
+            api = _normalize_profile(parsed_api)
+        if selector is not None:
+            selector = selector.strip()
+            candidates = tuple(
+                spec for spec in catalog.matches(selector)
+                if api is None or spec.endpoint.api == api
+            )
+            if len(candidates) != 1:
+                raise _FieldError(
+                    "model must match one catalog entry; specify endpoint.api if ambiguous"
+                )
+            target = candidates[0]
+            fields["override"] = "true"
+            if "endpoint.api" not in fields:
+                fields["endpoint.api"] = target.endpoint.api
+            spec = _entry(f"model.{target.name}", fields, catalog)
+        else:
+            spec = _entry(f"model.{name}", fields, ModelCatalog())
+    except _FieldError as exc:
+        raise ValueError(f"Invalid model catalog service section {section!r} in {source}: {exc}") from None
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise ValueError(f"Invalid model catalog service section {section!r} in {source}") from None
+    return name, spec
 
 def _auto_models(section, catalog, source):
     """[auto] <role>.model selectors: catalog names only, so typos fail at load."""

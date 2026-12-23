@@ -106,6 +106,7 @@ class SaveArgumentTests(_SavePathTestCase):
         self.assertFalse(cli_args.pop("debug_trace"))
         self.assertIsNone(cli_args.pop("enable_icron"))
         self.assertFalse(cli_args.pop("enable_experimental_hydrogen_google_search"))
+        self.assertFalse(cli_args.pop("enable_experimental_helium_google_search"))
         self.assertFalse(cli_args.pop("enable_experimental_ui_plugin"))
         self.assertIsNone(cli_args.pop("tool_approval_auto_seconds"))
         self.assertIsNone(cli_args.pop("tool_approval_ui_countdown_seconds"))
