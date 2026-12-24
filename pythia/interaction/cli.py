@@ -4884,7 +4884,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "initial auto user prompt on launch: auto asks the model to read "
             "help('motd'), check services.mail.unread() and start the mail poll job "
-            "(every=120) if mail is active, and await the next message; none sends no "
+            "(every=30) if mail is active, and await the next message; none sends no "
             "seed prompt. Bare --seed means auto (default: none)"
         ),
     )

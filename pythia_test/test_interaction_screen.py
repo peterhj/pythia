@@ -192,7 +192,7 @@ class CliDetachAttachSeedTests(unittest.TestCase):
         self.assertIn("help('motd')", AUTO_SEED_PROMPT)
         self.assertIn("help('services.mail')", AUTO_SEED_PROMPT)
         self.assertIn("services.mail.unread()", AUTO_SEED_PROMPT)
-        self.assertIn("every=120", AUTO_SEED_PROMPT)
+        self.assertIn("every=30", AUTO_SEED_PROMPT)
         self.assertIn("main.resume()", AUTO_SEED_PROMPT)
 
     def test_detach_validates_lock_collision_and_spawns_without_tty(self):
