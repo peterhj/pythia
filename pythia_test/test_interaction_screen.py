@@ -31,6 +31,18 @@ from pythia.interaction._screen import (
     start_detached,
     strip_detach_flags,
 )
+from pythia.interaction.aci import ACI_VERSION
+from pythia.interaction.context import InteractionContext
+from pythia.interaction.items import (
+    Message,
+    ModelFailure,
+    ModelSampleBoundary,
+    Tools,
+    UserInteractionBoundary,
+)
+from pythia.interaction.save import load_interaction_save
+from pythia_test.interaction_helpers import full_log, seed_cli_save
+from pythia_test.test_interaction_cli import _Model, _answer
 
 
 class ScreenHelpersTests(unittest.TestCase):
@@ -313,6 +325,44 @@ class CliDetachAttachSeedTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("cannot be combined", err)
             self.assertIn("cannot be combined", err_file.read_text(encoding="utf-8"))
+
+    def test_unanswered_seed_is_retried_without_duplicating_user_item(self):
+        base = [
+            Tools(aci_version=ACI_VERSION),
+            Message("user", AUTO_SEED_PROMPT),
+            UserInteractionBoundary(),
+            ModelFailure("request_transport", "failed", provider="chat-completions"),
+            ModelSampleBoundary(),
+        ]
+        self.assertTrue(cli._has_unanswered_seed(base, AUTO_SEED_PROMPT))
+        self.assertFalse(cli._has_unanswered_seed([*base, Message("assistant", "Oriented.")], AUTO_SEED_PROMPT))
+        self.assertFalse(cli._has_unanswered_seed([*base, Message("user", "Other")], AUTO_SEED_PROMPT))
+        with tempfile.TemporaryDirectory() as tmp:
+            save_prefix = Path(tmp) / "dev-5"
+            seed_cli_save(save_prefix, InteractionContext(tuple(base)))
+            model = _Model(save_prefix, _answer("Oriented and ready."))
+            with mock.patch("pythia.interaction.cli._build_model", return_value=model):
+                rc, _out, err = self._run_main([
+                    "--headless",
+                    "--save", str(save_prefix),
+                    "--registry", "none",
+                    "--mail", "none",
+                    "--wiki", "none",
+                    "--seed=auto",
+                ])
+            self.assertEqual(rc, 0, err)
+            saved = load_interaction_save(full_log(save_prefix))
+            user_msgs = [
+                item for item in saved.items
+                if isinstance(item, Message) and item.role == "user"
+            ]
+            assistant_msgs = [
+                item for item in saved.items
+                if isinstance(item, Message) and item.role == "assistant"
+            ]
+            self.assertEqual(len(user_msgs), 1)
+            self.assertEqual(user_msgs[0].content, AUTO_SEED_PROMPT)
+            self.assertEqual(len(assistant_msgs), 1)
 
 
 if __name__ == "__main__":

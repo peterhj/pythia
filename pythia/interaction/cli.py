@@ -107,6 +107,7 @@ from .items import Instructions
 from .items import Tools
 from .items import InteractionItem
 from .items import Message
+from .items import ModelFailure
 from .items import ModelSampleBoundary
 from .items import OpaqueCompaction
 from .items import Reasoning
@@ -3733,11 +3734,19 @@ async def _drive_interaction_body(
                     if warning is not None:
                         state.notice(warning)
                 query = initial_query
+                seed_retry = (
+                    existing
+                    and getattr(args, "seed", "none") == "auto"
+                    and query == AUTO_SEED_PROMPT
+                    and _has_unanswered_seed(context.items, AUTO_SEED_PROMPT)
+                )
+                if seed_retry:
+                    query = None
                 rebooted = state.rebooted
                 # A restarted CLI goes on at once where it can: it continues a
                 # turn that the reboot ended, or follows /compact's pointer.
                 goes_on = _rebooted_goes_on(rebooted, context) if existing else None
-                should_sample = model is not None and (query is not None or (
+                should_sample = model is not None and (query is not None or seed_retry or (
                     existing and args.instructions is not None
                 ) or goes_on is not None)
                 if rebooted is not None:
@@ -4698,6 +4707,25 @@ def _detach_session(
     print(f"Started detached session {started.sty} (save: {save_path}).")
     print(f"Attach: ipythia {flag} --attach   (or: screen -RR {screen_name})")
     return 0
+
+
+_SEED_IGNORED_TAIL_ITEMS = (
+    UserInteractionBoundary,
+    ModelSampleBoundary,
+    ModelFailure,
+    Tools,
+    Instructions,
+    TurnSummary,
+)
+
+
+def _has_unanswered_seed(items: Sequence[InteractionItem], seed_text: str) -> bool:
+    """True when the latest conversational item is already the unanswered ``seed_text``."""
+    for item in reversed(items):
+        if isinstance(item, _SEED_IGNORED_TAIL_ITEMS):
+            continue
+        return isinstance(item, Message) and item.role == "user" and item.content == seed_text
+    return False
 
 
 def _build_parser() -> argparse.ArgumentParser:
