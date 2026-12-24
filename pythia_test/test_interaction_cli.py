@@ -239,6 +239,9 @@ for module in (cli, demo):
             self.assertIsNone(cli_args.pop("session"))
             self.assertIsNone(cli_args.pop("context"))
             self.assertFalse(cli_args.pop("list_roots"))
+            self.assertFalse(cli_args.pop("detach"))
+            self.assertFalse(cli_args.pop("attach"))
+            self.assertEqual(cli_args.pop("seed"), "none")
             self.assertTrue(cli_args.pop("auto_migrate_save"))
             # Same option, different defaults: only the CLI resumes unless told otherwise.
             self.assertTrue(cli_args.pop("resume"))

@@ -31,6 +31,8 @@ import os
 from pathlib import Path
 import queue
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -59,7 +61,9 @@ from ._cli_save import NO_MIGRATION_OPTION
 from ._cli_save import check_cli_save
 from ._cli_save import cli_save_exists
 from ._cli_save import prepare_cli_save
+from ._cli_save import private_dir as cli_save_private_dir
 from ._cli_save import resume_cli_save
+from ._cli_save import save_prefix as cli_save_prefix
 from ._cli_terminal import PosixTerminal
 from ._debug_trace import DebugTrace
 from ._oauth_login import LoginUnavailable
@@ -67,7 +71,18 @@ from ._prompt import load_prompt
 from ._save_lock import SaveLock
 from ._save_lock import adopt as adopt_save_lock
 from ._save_lock import describe as describe_save_holder
+from ._save_lock import holder as save_lock_holder
 from ._save_lock import take as take_save_lock
+from ._screen import AUTO_SEED_PROMPT
+from ._screen import ScreenError
+from ._screen import attach_screen
+from ._screen import find_screen
+from ._screen import format_interaction_screens
+from ._screen import list_screens
+from ._screen import parser_value_options
+from ._screen import screen_name_for
+from ._screen import start_detached
+from ._screen import strip_detach_flags
 from .codex_auth import CodexAuthUnavailable
 from .compaction import CompactionError
 from .compaction import CompactionResult
@@ -150,6 +165,7 @@ from .model_catalog import parse_afk_when
 from ._model_binding_debug import save_debug_model_bindings
 from .registry import Registry
 from .registry import RegistryError
+from .registry import default_registry_path
 from .registry import ensure_registry_dir
 from .registry import key_of
 from .registry import registry_path
@@ -4562,6 +4578,102 @@ def _migrate_aci_v1_argument(value: str) -> str:
     raise argparse.ArgumentTypeError("expected auto, force, or off")
 
 
+def _seed_argument(value: str) -> str:
+    folded = value.strip().casefold()
+    if folded == "none":
+        return "none"
+    if folded == "auto":
+        return "auto"
+    raise argparse.ArgumentTypeError("expected auto or none")
+
+
+def _screen_name_for_args(args: argparse.Namespace, save_path: Path) -> str:
+    default_reg = default_registry_path().expanduser().resolve(strict=False)
+    in_default_registry = (
+        (args.session is not None or args.context is not None)
+        and save_path.parent.expanduser().resolve(strict=False) == default_reg
+    )
+    session_label = (
+        save_path.name if (args.session is not None or args.context is not None) else None
+    )
+    return screen_name_for(
+        save_path,
+        session=session_label,
+        default_registry=in_default_registry,
+    )
+
+
+def _attach_flag(args: argparse.Namespace, save_path: Path) -> str:
+    if args.session is not None:
+        return f"-S {shlex.quote(save_path.name)}"
+    if args.context is not None:
+        return f"--context {shlex.quote(args.context)}"
+    return f"--save {shlex.quote(str(save_path))}"
+
+
+def _resolve_screen_save_path(args: argparse.Namespace) -> Path:
+    if args.session is not None and not os.path.lexists(args.save_path.parent):
+        return args.save_path.expanduser().absolute()
+    return resolve_save_path(args.save_path)
+
+
+def _attach_session(args: argparse.Namespace) -> int:
+    if args.session is None and args.context is None and args.save_path is DEFAULT_SAVE_PREFIX:
+        screens = list_screens()
+        raise ScreenError(
+            "--attach requires -S, --context, or --save "
+            f"(active interaction screens: {format_interaction_screens(screens)})"
+        )
+    if shutil.which("screen") is None:
+        raise ScreenError("--attach requires GNU screen on PATH")
+    save_path = _resolve_screen_save_path(args)
+    screens = list_screens()
+    holder = save_lock_holder(cli_save_private_dir(cli_save_prefix(save_path)))
+    holder_screen = holder.get("screen") if isinstance(holder, dict) else None
+    expected_name = _screen_name_for_args(args, save_path)
+    found = find_screen(holder_screen, screens) if isinstance(holder_screen, str) and holder_screen else None
+    if found is None:
+        found = find_screen(expected_name, screens)
+    if found is None:
+        raise ScreenError(
+            f"no running screen session found for {save_path} "
+            f"(expected {expected_name}; active interaction screens: {format_interaction_screens(screens)})"
+        )
+    attach_screen(found.sty)
+    return 0
+
+
+def _detach_session(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    save_path: Path,
+) -> int:
+    if _reboot_argv is None:
+        raise ValueError("--detach requires running the CLI as a process")
+    owner = save_lock_holder(cli_save_private_dir(cli_save_prefix(save_path)))
+    if owner is not None:
+        flag = _attach_flag(args, save_path)
+        hint = owner.get("screen") if isinstance(owner, dict) else None
+        attach_hint = f"screen -d -r {hint}" if isinstance(hint, str) and hint else f"ipythia {flag} --attach"
+        raise ValueError(
+            f"save {save_path} is already in use ({describe_save_holder(owner)}); "
+            f"attach with {attach_hint}"
+        )
+    screen_name = _screen_name_for_args(args, save_path)
+    existing_screen = find_screen(screen_name, list_screens())
+    if existing_screen is not None:
+        raise ScreenError(
+            f"screen session {existing_screen.sty} already exists; "
+            f"attach with screen -RR {screen_name}"
+        )
+    child_argv = strip_detach_flags(_reboot_argv, value_options=parser_value_options(parser))
+    started = start_detached(screen_name, child_argv)
+    flag = _attach_flag(args, save_path)
+    print(f"Started detached session {started.sty} (save: {save_path}).")
+    print(f"Attach: ipythia {flag} --attach   (or: screen -RR {screen_name})")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = build_parser(
         "Interactive POSIX shell or headless task using Pythia's caller-owned interaction API.",
@@ -4686,6 +4798,41 @@ def _build_parser() -> argparse.ArgumentParser:
         "--list-roots",
         action="store_true",
         help="list the root contexts in the registry by short number, and exit",
+    )
+    parser.add_argument(
+        "-d",
+        "--detach",
+        action="store_true",
+        default=False,
+        help=(
+            "start the session inside a fresh detached GNU screen session named "
+            "interaction-<name> (still attachable via screen -RR / -r or --attach); "
+            "cannot be combined with --attach or --headless"
+        ),
+    )
+    parser.add_argument(
+        "--attach",
+        action="store_true",
+        default=False,
+        help=(
+            "reattach to the GNU screen session of -S, --context, or --save via "
+            "screen -d -r (also finds manually started screen sessions via SaveLock's "
+            "STY metadata)"
+        ),
+    )
+    parser.add_argument(
+        "--seed",
+        nargs="?",
+        const="auto",
+        default="none",
+        type=_seed_argument,
+        metavar="{auto,none}",
+        help=(
+            "initial auto user prompt on launch: auto asks the model to read "
+            "help('motd'), check services.mail.unread() and start the mail poll job "
+            "(every=120) if mail is active, and await the next message; none sends no "
+            "seed prompt. Bare --seed means auto (default: none)"
+        ),
     )
     parser.add_argument(
         "--headless", nargs="?", const=True, default=False,
@@ -5038,7 +5185,8 @@ def _setup_services(
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     global _reboot_argv
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
     # Only a CLI run on the process's own arguments can run them again.
     _reboot_argv = _command_line() if argv is None else None
     model = None
@@ -5050,15 +5198,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     lock = None
     migration_notice = None
     try:
+        if args.detach and args.attach:
+            raise ValueError("--detach and --attach cannot be combined")
+        if args.detach and args.headless:
+            raise ValueError("--detach cannot be combined with --headless")
+        if args.detach and args.list_models:
+            raise ValueError("--detach cannot be combined with --list-models")
+        if args.detach and args.list_roots:
+            raise ValueError("--detach cannot be combined with --list-roots")
+        if args.attach and (args.headless or args.list_models or args.list_roots):
+            raise ValueError("--attach cannot be combined with --headless, --list-models, or --list-roots")
+        if args.attach and (args.seed == "auto" or args.prompt is not None or args.prompt_file is not None):
+            raise ValueError("--attach cannot be combined with --seed=auto, --prompt, or --prompt-file")
         if args.list_roots:
             print(_roots_listing(args))
             return 0
         if (args.migrate_aci_v1 != "off" and args.rebooted != "check"
-                and not args.list_models):
+                and not args.list_models and not args.attach and not args.detach):
             migration_notice = maybe_migrate_home(args.migrate_aci_v1)
             # Attached to save.notices below once the save is opened.
         _open_session(args)  # -S / --context name the save, before anything reads --save
         _open_context(args)
+        if args.attach:
+            return _attach_session(args)
         catalog = frontend_catalog(args)
         if args.list_models:
             print(render_model_catalog(catalog))
@@ -5067,10 +5229,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # A restarted CLI continues its save. The first launch used the
             # prompt and the instructions already.
             args.resume, args.prompt, args.prompt_file, args.instructions = True, None, None, None
+            args.detach, args.attach, args.seed = False, False, "none"
         args = prepare_namespace(args, catalog)
         toolset = resolve_toolset(args)
         args.toolset = toolset.name
         args.enable_default_tools = toolset.local_tools
+        if args.seed == "auto":
+            if args.prompt is not None or args.prompt_file is not None:
+                raise ValueError("--seed=auto cannot be combined with --prompt or --prompt-file")
+            if not _icron_enabled(args):
+                raise ValueError("--seed=auto requires icron to be enabled")
+        if args.detach:
+            if shutil.which("screen") is None:
+                raise ValueError("--detach requires GNU screen on PATH")
         # Before the save: a tool-approval timer without what it applies to,
         # or a plugin that was asked for and can't be used, ends the launch
         # here. A reboot's start check loads the plugin too, so that one that
@@ -5093,8 +5264,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0  # the start check (_check_reboot): the code loads, and the options parse
         if args.rebooted is not None:
             rebooted = _take_reboot_state()
-        args.prompt = load_prompt(args)
-        if not args.headless and (os.name != "posix" or not sys.stdin.isatty() or not sys.stdout.isatty()):
+        args.prompt = AUTO_SEED_PROMPT if args.seed == "auto" else load_prompt(args)
+        if not args.headless and not args.detach and (
+            os.name != "posix" or not sys.stdin.isatty() or not sys.stdout.isatty()
+        ):
             raise ValueError(
                 "interaction CLI requires POSIX terminal stdin/stdout; "
                 "use --headless with --prompt or --prompt-file for one task"
@@ -5107,10 +5280,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             SampleParams(max_output_tokens=args.max_output_tokens)
         if args.headless and args.require_tool_approval:
             raise ValueError(_TOOL_APPROVAL_HEADLESS_ERROR)
-        if args.session is not None and not os.path.lexists(args.save_path.parent):
-            save_path = args.save_path.expanduser().absolute()
-        else:
-            save_path = resolve_save_path(args.save_path)
+        save_path = _resolve_screen_save_path(args)
+        if args.detach:
+            return _detach_session(parser, args, save_path)
         if (args.headless and args.prompt is None and rebooted is None
                 and not (args.resume and args.instructions is not None
                          and cli_save_exists(save_path))):
@@ -5138,7 +5310,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             model = None
         cwd = Path(args.cwd).expanduser().resolve()
         if lock is not None:
-            lock.note(cwd=str(cwd), model=args.model or initial_model_name(model) or "")
+            sty = os.environ.get("STY", "").strip()
+            lock.note(
+                cwd=str(cwd),
+                model=args.model or initial_model_name(model) or "",
+                **({"screen": sty} if sty else {}),
+            )
         if _icron_enabled(args):
             icron = Icron()
             services = _setup_services(icron, args, save, search_configs, trace)

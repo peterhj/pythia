@@ -122,6 +122,9 @@ class SaveArgumentTests(_SavePathTestCase):
         self.assertIsNone(cli_args.pop("session"))
         self.assertIsNone(cli_args.pop("context"))
         self.assertFalse(cli_args.pop("list_roots"))
+        self.assertFalse(cli_args.pop("detach"))
+        self.assertFalse(cli_args.pop("attach"))
+        self.assertEqual(cli_args.pop("seed"), "none")
         self.assertIsNone(cli_args.pop("prompt_file"))
         self.assertEqual(cli_args, demo_args)
 

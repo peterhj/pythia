@@ -9,8 +9,9 @@ the holder: the program, its PID, the node, the kernel's boot ID, and when it
 took the lock (``describe``); where it works (``cwd``), the model selected on
 this launch (``model``; empty for the server default), and what the CLI is
 doing, as it changes, its ``phase``, whether an automatic retry is under way
-(``retrying``), and since when its user is away (``afk``), or 0, which the
-CLI rewrites in place (``SaveLock.note``). The line stays once the lock is let
+(``retrying``), and since when its user is away (``afk``), or 0, and any
+enclosing GNU ``screen`` socket (``screen``), which the CLI rewrites in place
+(``SaveLock.note``). The line stays once the lock is let
 go, and says what the last holder said (``last``). ``1`` is the root context's
 number, as the contexts plan names the file. A save in the original format
 has no private directory, and no lock.
@@ -55,7 +56,8 @@ _MAX_LINE = 4096
 _LINE_BYTES = 512
 # A holder's fields, each with its kind.
 _FIELDS = {"program": str, "pid": int, "node": str, "boot": str, "since": float,
-           "phase": str, "retrying": bool, "cwd": str, "afk": float, "model": str}
+           "phase": str, "retrying": bool, "cwd": str, "afk": float, "model": str,
+           "screen": str}
 _FLAGS = os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
 _BUSY = (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK)
 
