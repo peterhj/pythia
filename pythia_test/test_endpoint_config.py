@@ -21,7 +21,9 @@ from pythia.interaction._auto_config import resolve_config, namespace
 from pythia.interaction.chat_completions import ChatCompletionsEndpoint, ChatCompletionsModel
 from pythia.interaction.messages import MessagesEndpoint, MessagesModel
 from pythia.interaction.codex_auth import CodexAuth
-from pythia.interaction.model_config import build_model, prepare_namespace, supports_account_services
+from pythia.interaction.model_config import (
+    build_model, prepare_namespace, supports_account_services, supports_login,
+)
 
 
 V2 = '''[catalog]
@@ -569,6 +571,67 @@ endpoint.auth = codex-login
 
             with self.assertRaisesRegex(ModelConfigurationError, "does not support API 'claude-relay'"):
                 model_from_binding(BUILTIN_MODEL_CATALOG.bind("claude-relay", "claude-code-opus-5.5"))
+
+
+class DefaultModelPreparationTests(unittest.TestCase):
+    def test_prepare_namespace_opt_in_precedence_and_overlays(self):
+        cat = parse_model_catalog(
+            "[catalog]\nversion = 4\n"
+            "[defaults]\nmodel = gemini-4-helium-xhigh\n"
+        )
+        raw = cli._build_parser().parse_args([])
+        # Default use_default_model=False keeps pass-through behavior.
+        unchanged = prepare_namespace(raw, cat)
+        self.assertIsNone(unchanged.model_binding.selector)
+        self.assertEqual(unchanged.model_api, "chat-completions")
+        # Opt-in resolves default without mutating raw args.
+        resolved = prepare_namespace(raw, cat, use_default_model=True)
+        self.assertIsNone(raw.model)
+        self.assertEqual(resolved.model, "gemini-4-helium-xhigh")
+        self.assertEqual(resolved.model_api, "gemini-interactions")
+        self.assertEqual(resolved.model_binding.endpoint.model, "gemini-helium")
+        self.assertFalse(supports_login(resolved))
+        self.assertFalse(supports_account_services(resolved))
+        # Login-based default populates supports_login / supports_account_services.
+        codex_cat = parse_model_catalog(
+            "[catalog]\nversion = 4\n[defaults]\nmodel = codex-gpt-6-astra\n"
+        )
+        codex_resolved = prepare_namespace(raw, codex_cat, use_default_model=True)
+        self.assertTrue(supports_login(codex_resolved))
+        self.assertTrue(supports_account_services(codex_resolved))
+        # Non-route overlays still layer onto default_model.
+        overlay_args = cli._build_parser().parse_args([
+            "--endpoint-user-agent", "custom-ua",
+            "--endpoint-error-retries", "3",
+            "--extra-sample-params", '{"generation_config": {"thinking_level": "low"}}',
+        ])
+        overlaid = prepare_namespace(overlay_args, cat, use_default_model=True)
+        self.assertEqual(overlaid.model, "gemini-4-helium-xhigh")
+        self.assertEqual(overlaid.model_binding.endpoint.user_agent, "custom-ua")
+        self.assertEqual(overlaid.model_binding.endpoint.error_retries, 3)
+        self.assertEqual(overlaid.model_binding.extra_sample_params["generation_config"]["thinking_level"], "low")
+        # Explicit model/endpoint/auth/api_key flags suppress default_model.
+        for argv in (
+            ["--model", ""],
+            ["--endpoint-api", "chat-completions"],
+            ["--endpoint-url", "http://127.0.0.1:8000/v1/chat/completions"],
+            ["--endpoint-model", "custom-wire"],
+            ["--endpoint-auth", "none"],
+            ["--endpoint-api-key", "sk-test"],
+        ):
+            with self.subTest(argv=argv):
+                args = cli._build_parser().parse_args(argv)
+                res = prepare_namespace(args, cat, use_default_model=True)
+                self.assertNotEqual(res.model_binding.selector, "gemini-4-helium-xhigh")
+
+        # --no-user-model-catalog ignores user default.
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "catalog.ini"
+            cfg.write_text("[catalog]\nversion = 4\n[defaults]\nmodel = gemini-4-helium-xhigh\n", encoding="utf-8")
+            no_cat_args = cli._build_parser().parse_args(["--no-user-model-catalog"])
+            with mock.patch("pythia.interaction.model_catalog_config.default_model_catalog_path", return_value=cfg):
+                res = prepare_namespace(no_cat_args, cli.frontend_catalog(no_cat_args), use_default_model=True)
+            self.assertIsNone(res.model_binding.selector)
 
 
 if __name__ == "__main__":

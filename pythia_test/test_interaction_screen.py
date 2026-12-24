@@ -364,6 +364,28 @@ class CliDetachAttachSeedTests(unittest.TestCase):
             self.assertEqual(user_msgs[0].content, AUTO_SEED_PROMPT)
             self.assertEqual(len(assistant_msgs), 1)
 
+    def test_detach_and_list_models_use_catalog_defaults_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = Path(tmp) / "catalog.ini"
+            cat.write_text(
+                "[catalog]\nversion = 4\n[defaults]\nmodel = gemini-4-helium-xhigh\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GEMINI_API_KEY", None)
+                rc, out, err = self._run_main(["--model-catalog", str(cat), "--list-models"])
+                self.assertEqual(rc, 0, err)
+                self.assertIn("[defaults] model = gemini-4-helium-xhigh", out)
+                with mock.patch("pythia.interaction.cli.shutil.which", return_value="/usr/bin/screen"), \
+                     mock.patch("pythia.interaction.cli.list_screens", return_value=()), \
+                     mock.patch("pythia.interaction.cli._command_line", return_value=["python3", "-m", "pythia.interaction.cli", "--registry", str(tmp), "--model-catalog", str(cat), "-S", "alpha", "-d"]), \
+                     mock.patch("sys.argv", ["cli.py", "--registry", str(tmp), "--model-catalog", str(cat), "-S", "alpha", "-d"]), \
+                     mock.patch("pythia.interaction.cli.start_detached") as not_started:
+                    rc, _out, err = self._run_main(None)
+                self.assertEqual(rc, 1)
+                self.assertIn("Required endpoint credential is unavailable.", err)
+                not_started.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

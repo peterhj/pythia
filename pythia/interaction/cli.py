@@ -5286,7 +5286,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # prompt and the instructions already.
             args.resume, args.prompt, args.prompt_file, args.instructions = True, None, None, None
             args.detach, args.attach, args.seed = False, False, "none"
-        args = prepare_namespace(args, catalog)
+        args = prepare_namespace(args, catalog, use_default_model=True)
         toolset = resolve_toolset(args)
         args.toolset = toolset.name
         args.enable_default_tools = toolset.local_tools

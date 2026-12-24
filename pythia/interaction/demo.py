@@ -422,7 +422,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.list_models:
             print(render_model_catalog(catalog))
             return 0
-        args = prepare_namespace(args, catalog)
+        args = prepare_namespace(args, catalog, use_default_model=True)
         cwd = Path(args.cwd).expanduser().resolve()
         prompt = args.prompt
         print(

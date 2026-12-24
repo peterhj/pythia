@@ -2185,6 +2185,8 @@ def main(argv=None):
         ) if name is not None}
         role_defaults = {ROLE_INDEX[role]: name for role, name in catalog.auto_models.items()
                          if ROLE_INDEX[role] in sampling}
+        if catalog.default_model is not None:
+            role_defaults.setdefault(ROLE_INDEX["main"], catalog.default_model)
         save_path = Path(args.save).expanduser().absolute()
         saved = None
         if args.resume and save_path.exists():

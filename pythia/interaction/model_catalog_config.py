@@ -67,7 +67,7 @@ _DECIMAL = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?$")
 # Roles whose default models the optional [auto] section may name.
 AUTO_ROLES = ("main", "watcher", "worker")
 # The sections that aren't models.
-_SETTING_SECTIONS = ("auto", "compaction", "display", "afk")
+_SETTING_SECTIONS = ("auto", "compaction", "display", "afk", "defaults")
 _SERVICES_PREFIX = "services."
 _SERVICE_DEFAULT_MODELS = {
     "hydrogen_google_search": "gemini-4-hydrogen",
@@ -440,9 +440,15 @@ def parse_model_catalog(text, *, base=BUILTIN_MODEL_CATALOG, source="user"):
             raise ValueError(f"Invalid model catalog entry {section!r} in {source}") from None
     try:
         catalog = ModelCatalog(tuple(specs.values()), origins, compaction=base.compaction,
-                               display=base.display, afk=base.afk, services=base.services)
+                               display=base.display, afk=base.afk, services=base.services,
+                               default_model=base.default_model)
     except ValueError:
         raise ValueError(f"Model catalog selector/alias collision in {source}") from None
+    if parser.has_section("defaults"):
+        catalog = replace(
+            catalog,
+            default_model=_defaults_section(parser["defaults"], catalog, source),
+        )
     if parser.has_section("auto"):
         catalog = replace(catalog, auto_models={
             **catalog.auto_models, **_auto_models(parser["auto"], catalog, source),
@@ -529,6 +535,42 @@ def _service_entry(section, values, catalog, source):
     except (ValueError, TypeError, KeyError, RecursionError):
         raise ValueError(f"Invalid model catalog service section {section!r} in {source}") from None
     return name, spec
+
+def _defaults_section(section, catalog, source):
+    """[defaults]: optional default model selector; ``model = null`` clears base."""
+    default_model = catalog.default_model
+    for key, raw in section.items():
+        if key != "model":
+            raise ValueError(
+                f"Invalid model catalog [defaults] key {key!r} in {source}; expected model"
+            )
+        try:
+            name = _text(raw)
+        except ValueError:
+            raise ValueError(f"Invalid model catalog [defaults] model in {source}") from None
+        if name is None:
+            default_model = None
+            continue
+        name = name.strip()
+        if not name:
+            raise ValueError(
+                f"Invalid model catalog [defaults] model in {source}: "
+                "expected a nonblank model name or null"
+            )
+        matches = catalog.matches(name)
+        if not matches:
+            raise ValueError(
+                f"Invalid model catalog [defaults] model in {source}: "
+                f"{name!r} is not a catalog model"
+            )
+        if len(matches) > 1:
+            raise ValueError(
+                f"Invalid model catalog [defaults] model in {source}: "
+                f"{name!r} is in the catalog for several APIs"
+            )
+        default_model = name
+    return default_model
+
 
 def _auto_models(section, catalog, source):
     """[auto] <role>.model selectors: catalog names only, so typos fail at load."""

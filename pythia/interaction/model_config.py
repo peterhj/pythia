@@ -299,12 +299,37 @@ def supports_login(args: argparse.Namespace) -> bool:
     return binding_from_namespace(args).supports_login
 
 
-def prepare_namespace(args, catalog=None):
+_EXPLICIT_MODEL_ATTRS = (
+    "model",
+    "model_api",
+    "endpoint_url",
+    "endpoint_model",
+    "endpoint_auth",
+    "api_key",
+)
+
+
+def _has_explicit_model_selection(args) -> bool:
+    return any(getattr(args, name, None) is not None for name in _EXPLICIT_MODEL_ATTRS)
+
+
+def prepare_namespace(args, catalog=None, *, use_default_model: bool = False):
     """Resolve without changing raw launch/saved input or rereading a catalog."""
     api = getattr(args, "model_api", None)
     if api is not None and api not in ENDPOINT_API_CHOICES:
         raise ValueError(f"unsupported model API: {api!r}")
-    binding = binding_from_namespace(args, catalog)
+    bind_args = args
+    if (
+        use_default_model
+        and getattr(args, "model_binding", None) is None
+        and catalog is not None
+        and catalog.default_model is not None
+        and not _has_explicit_model_selection(args)
+    ):
+        raw = vars(args).copy()
+        raw["model"] = catalog.default_model
+        bind_args = argparse.Namespace(**raw)
+    binding = binding_from_namespace(bind_args, catalog)
     endpoint = binding.endpoint
     if (endpoint.auth == "codex-oauth-login" and not endpoint.is_official_codex
             and not binding.api_explicit):
@@ -370,6 +395,8 @@ def render_model_catalog(catalog):
         lines.append(f"{spec.name}{aliases}: api={spec.endpoint.api}, model={spec.endpoint.model}, "
                      f"url={spec.endpoint.url}, auth={spec.endpoint.auth}{caching}, "
                      f"source={origin}{settings}")
+    if catalog.default_model is not None:
+        lines.append(f"[defaults] model = {catalog.default_model}")
     if catalog.auto_models:
         lines.append("[auto] " + ", ".join(
             f"{role}.model = {name}" for role, name in catalog.auto_models.items()))

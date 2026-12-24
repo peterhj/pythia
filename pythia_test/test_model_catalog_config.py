@@ -12,6 +12,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import warnings
 
 from pythia.interaction import (
     BUILTIN_MODEL_CATALOG, CodexResponsesModel, CompactionSettings, ConfigError, Environment, Init,
@@ -1338,6 +1339,123 @@ class CatalogEntrypointTests(unittest.TestCase):
             self.assertEqual(result, 0)
             snapshot = json.loads(debug_model_binding_path(log).read_text())
             self.assertEqual(snapshot["bindings"]["main"]["selector"], "local-max")
+
+
+        with self.assertRaises(TypeError):
+            ModelCatalog(default_model="   ")
+
+
+class DefaultsSectionTests(unittest.TestCase):
+    def test_defaults_canonical_alias_forward_ref_inheritance_and_null_clear(self):
+        from pythia.interaction.model_config import render_model_catalog
+        from pythia.interaction.hydrogen_google_search import prepare_hydrogen_google_search
+
+        self.assertIsNone(BUILTIN_MODEL_CATALOG.default_model)
+        self.assertNotIn("[defaults]", render_model_catalog(BUILTIN_MODEL_CATALOG))
+        # Forward reference to a custom model defined later in the same file.
+        cat = parse_model_catalog(
+            "[catalog]\nversion = 4\n\n"
+            "[defaults]\nmodel = custom-dev\n\n"
+            "[model.custom-dev]\nendpoint.api = chat-completions\n"
+            "endpoint.url = http://127.0.0.1:8000/v1/chat/completions\n"
+            "endpoint.model = served-dev\nendpoint.auth = none\n"
+        )
+        self.assertEqual(cat.default_model, "custom-dev")
+        self.assertIn("[defaults] model = custom-dev", render_model_catalog(cat))
+        # services.* stays unaffected when default_model is non-Gemini.
+        svc = prepare_hydrogen_google_search(icron_enabled=True, catalog=cat)
+        self.assertEqual(svc.model_selector, "gemini-4-hydrogen")
+        # Alias selector preserved and resolves via bind().
+        aliased = parse_model_catalog("[catalog]\nversion = 4\n[defaults]\nmodel = gemini-4-helium-xhigh\n")
+        self.assertEqual(aliased.default_model, "gemini-4-helium-xhigh")
+        self.assertEqual(aliased.bind(None, aliased.default_model).endpoint.model, "gemini-helium")
+        # Omitting [defaults] inherits base.default_model; null clears it.
+        inherited = parse_model_catalog("[catalog]\nversion = 4\n", base=cat)
+        self.assertEqual(inherited.default_model, "custom-dev")
+        cleared = parse_model_catalog("[catalog]\nversion = 4\n[defaults]\nmodel = null\n", base=cat)
+        self.assertIsNone(cleared.default_model)
+        self.assertNotIn("[defaults]", render_model_catalog(cleared))
+
+    def test_defaults_validation_and_warning_ordering(self):
+        from pythia.interaction.model_catalog import EndpointSpec, ModelSpec
+        ambiguous_base = ModelCatalog((
+            ModelSpec(name="dup", endpoint=EndpointSpec(
+                api="chat-completions", url="http://127.0.0.1:8000/v1/chat/completions",
+                model="wire-a", auth="none",
+            )),
+            ModelSpec(name="dup", endpoint=EndpointSpec(
+                api="responses", url="http://127.0.0.1:8001/v1/responses",
+                model="wire-b", auth="none",
+            )),
+        ))
+        cases = [
+            ("[catalog]\nversion = 4\n[defaults]\nother = x\n", BUILTIN_MODEL_CATALOG, "expected model"),
+            ("[catalog]\nversion = 4\n[defaults]\nmodel = nope\n", BUILTIN_MODEL_CATALOG, "not a catalog model"),
+            ("[catalog]\nversion = 4\n[defaults]\nmodel =\n", BUILTIN_MODEL_CATALOG, "nonblank model name or null"),
+            ('[catalog]\nversion = 4\n[defaults]\nmodel = "   "\n', BUILTIN_MODEL_CATALOG, "nonblank model name or null"),
+            ('[catalog]\nversion = 4\n[defaults]\nmodel = "unterminated\n', BUILTIN_MODEL_CATALOG, "Invalid model catalog \\[defaults\\] model"),
+            ("[catalog]\nversion = 4\n[defaults]\nmodel = dup\n", ambiguous_base, "several APIs"),
+        ]
+        for text, base, pattern in cases:
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    parse_model_catalog(text, base=base, source="test.ini")
+        # Missing version warning fires only after valid [defaults].
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with self.assertRaisesRegex(ValueError, "not a catalog model"):
+                parse_model_catalog("[defaults]\nmodel = missing\n", source="test.ini")
+        self.assertEqual(caught, [])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            cat = parse_model_catalog("[defaults]\nmodel = gemini-helium-xhigh\n", source="test.ini")
+        self.assertEqual(cat.default_model, "gemini-helium-xhigh")
+        self.assertEqual(len(caught), 1)
+
+    def test_auto_print_config_uses_defaults_model_and_preserves_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cat_path = root / "catalog.ini"
+            cat_path.write_text(
+                "[catalog]\nversion = 4\n"
+                "[model.m-default]\nendpoint.api = chat-completions\n"
+                "endpoint.url = http://127.0.0.1:8000/v1/chat/completions\n"
+                "endpoint.model = wire-default\nendpoint.auth = none\n"
+                "[model.m-auto]\nendpoint.api = chat-completions\n"
+                "endpoint.url = http://127.0.0.1:8000/v1/chat/completions\n"
+                "endpoint.model = wire-auto\nendpoint.auth = none\n"
+                "[defaults]\nmodel = m-default\n",
+                encoding="utf-8",
+            )
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = auto.main([
+                    "--print-config", "--model-catalog", str(cat_path),
+                    "--save", str(root / "run"), "--cwd", tmp,
+                ])
+            self.assertEqual(rc, 0)
+            self.assertIn("#1 (main): chat-completions / m-default (catalog default)", out.getvalue())
+            # [auto] main.model overrides [defaults] model.
+            cat_path.write_text(cat_path.read_text(encoding="utf-8") + "[auto]\nmain.model = m-auto\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = auto.main([
+                    "--print-config", "--model-catalog", str(cat_path),
+                    "--save", str(root / "run"), "--cwd", tmp,
+                ])
+            self.assertEqual(rc, 0)
+            self.assertIn("#1 (main): chat-completions / m-auto (catalog default)", out.getvalue())
+            # Resumed save with model=None is not hijacked by [defaults] model.
+            cat = load_model_catalog(cat_path)
+            base_settings = resolve_config(saved=None, catalog=cat, role_defaults={})
+            save_dir = root / "saved-run"
+            save_dir.mkdir()
+            (save_dir / "config.json").write_text(json.dumps(saved_document(base_settings)), encoding="utf-8")
+            saved = load_saved_config(save_dir / "config.json")
+            settings = resolve_config(
+                saved=saved, catalog=cat, role_defaults={1: cat.default_model},
+            )
+            self.assertIsNone(settings[1]["model"])
 
 
 class DebugModelBindingTests(unittest.TestCase):

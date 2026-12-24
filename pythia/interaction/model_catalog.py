@@ -1588,6 +1588,7 @@ class ModelCatalog:
     display: DisplayDefaults = field(default_factory=DisplayDefaults)
     afk: AfkDefaults = field(default_factory=AfkDefaults)
     services: Mapping = field(default_factory=dict)
+    default_model: Optional[str] = None
     _index: Mapping = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
@@ -1614,6 +1615,10 @@ class ModelCatalog:
             for key, value in self.services.items()
         ):
             raise TypeError("catalog services must map service names to ModelSpec")
+        if self.default_model is not None and (
+            not isinstance(self.default_model, str) or not self.default_model.strip()
+        ):
+            raise TypeError("catalog default_model must be a nonblank string or None")
         if (self.compaction.mode is not None
                 and "provider" in _compaction_grammar().compaction_methods(self.compaction.mode)):
             raise ValueError(f"[compaction] mode: {SECTION_PROVIDER_ERROR}")
@@ -1627,6 +1632,8 @@ class ModelCatalog:
         }))
         object.__setattr__(self, "auto_models", MappingProxyType(dict(self.auto_models)))
         object.__setattr__(self, "services", MappingProxyType(dict(self.services)))
+        if self.default_model is not None:
+            object.__setattr__(self, "default_model", self.default_model.strip())
 
     def get_model_spec(self, api, name):
         api = _normalize_profile(api)
