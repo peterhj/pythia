@@ -74,6 +74,7 @@ from ._save_lock import describe as describe_save_holder
 from ._save_lock import holder as save_lock_holder
 from ._save_lock import take as take_save_lock
 from ._screen import AUTO_SEED_PROMPT
+from ._screen import DETACH_ERROR_ENV
 from ._screen import ScreenError
 from ._screen import attach_screen
 from ._screen import find_screen
@@ -4587,27 +4588,34 @@ def _seed_argument(value: str) -> str:
     raise argparse.ArgumentTypeError("expected auto or none")
 
 
-def _screen_name_for_args(args: argparse.Namespace, save_path: Path) -> str:
+def _in_default_registry(args: argparse.Namespace, save_path: Path) -> bool:
     default_reg = default_registry_path().expanduser().resolve(strict=False)
-    in_default_registry = (
+    return (
         (args.session is not None or args.context is not None)
         and save_path.parent.expanduser().resolve(strict=False) == default_reg
     )
+
+
+def _screen_name_for_args(args: argparse.Namespace, save_path: Path) -> str:
     session_label = (
         save_path.name if (args.session is not None or args.context is not None) else None
     )
     return screen_name_for(
         save_path,
         session=session_label,
-        default_registry=in_default_registry,
+        default_registry=_in_default_registry(args, save_path),
     )
 
 
 def _attach_flag(args: argparse.Namespace, save_path: Path) -> str:
     if args.session is not None:
-        return f"-S {shlex.quote(save_path.name)}"
+        if _in_default_registry(args, save_path):
+            return f"-S {shlex.quote(save_path.name)}"
+        return f"--registry {shlex.quote(str(save_path.parent))} -S {shlex.quote(save_path.name)}"
     if args.context is not None:
-        return f"--context {shlex.quote(args.context)}"
+        if _in_default_registry(args, save_path):
+            return f"--context {shlex.quote(args.context)}"
+        return f"--registry {shlex.quote(str(save_path.parent))} --context {shlex.quote(args.context)}"
     return f"--save {shlex.quote(str(save_path))}"
 
 
@@ -4650,7 +4658,8 @@ def _detach_session(
 ) -> int:
     if _reboot_argv is None:
         raise ValueError("--detach requires running the CLI as a process")
-    owner = save_lock_holder(cli_save_private_dir(cli_save_prefix(save_path)))
+    private = cli_save_private_dir(cli_save_prefix(save_path))
+    owner = save_lock_holder(private)
     if owner is not None:
         flag = _attach_flag(args, save_path)
         hint = owner.get("screen") if isinstance(owner, dict) else None
@@ -4666,8 +4675,25 @@ def _detach_session(
             f"screen session {existing_screen.sty} already exists; "
             f"attach with screen -RR {screen_name}"
         )
+    probe = None
+    try:
+        probe = _build_model(args, None)
+    except LoginUnavailable:
+        if not supports_login(args):
+            raise
+    finally:
+        close_model(probe)
     child_argv = strip_detach_flags(_reboot_argv, value_options=parser_value_options(parser))
-    started = start_detached(screen_name, child_argv)
+
+    def _child_ready(session) -> bool:
+        holder = save_lock_holder(private)
+        return (
+            isinstance(holder, dict)
+            and holder.get("screen") == session.sty
+            and "phase" in holder
+        )
+
+    started = start_detached(screen_name, child_argv, ready_check=_child_ready)
     flag = _attach_flag(args, save_path)
     print(f"Started detached session {started.sty} (save: {save_path}).")
     print(f"Attach: ipythia {flag} --attach   (or: screen -RR {screen_name})")
@@ -5185,6 +5211,8 @@ def _setup_services(
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     global _reboot_argv
+    # Popped immediately so subprocesses and /reboot never inherit it.
+    detach_error_file = os.environ.pop(DETACH_ERROR_ENV, None)
     parser = _build_parser()
     args = parser.parse_args(argv)
     # Only a CLI run on the process's own arguments can run them again.
@@ -5349,7 +5377,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 130
     except Exception as exc:
         # The error may quote a provider's text: its controls show as escapes.
-        print(safe_text(f"interaction CLI failed: {exc}"), file=sys.stderr)
+        message = safe_text(f"interaction CLI failed: {exc}")
+        if detach_error_file:
+            with suppress(OSError):
+                err_path = Path(detach_error_file)
+                if err_path.is_file():
+                    err_path.write_text(message + "\n", encoding="utf-8")
+        print(message, file=sys.stderr)
         return 1
     finally:
         service_warnings: tuple = ()

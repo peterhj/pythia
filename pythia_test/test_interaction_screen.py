@@ -17,6 +17,7 @@ from pythia.interaction._save_lock import holder as lock_holder
 from pythia.interaction._save_lock import take as take_save_lock
 from pythia.interaction._screen import (
     AUTO_SEED_PROMPT,
+    DETACH_ERROR_ENV,
     MAX_SCREEN_NAME_LEN,
     SCREEN_PREFIX,
     ScreenError,
@@ -96,6 +97,21 @@ class ScreenHelpersTests(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, "", "")
             with self.assertRaisesRegex(ScreenError, "exited immediately"):
                 start_detached("interaction-foo", ["python3"], stability=0.01)
+        # ready_check failing with vanished socket surfaces child startup error text.
+        def fake_spawn(cmd, *, cwd=None, env=None, capture_output=True, text=True, check=False):
+            self.assertIn(DETACH_ERROR_ENV, env)
+            Path(env[DETACH_ERROR_ENV]).write_text("interaction CLI failed: boom\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch("pythia.interaction._screen.subprocess.run", side_effect=fake_spawn), \
+             mock.patch("pythia.interaction._screen.list_screens", side_effect=[live, ()]):
+            with self.assertRaisesRegex(ScreenError, "exited during startup: interaction CLI failed: boom"):
+                start_detached("interaction-foo", ["python3"], ready_check=lambda _s: False, poll_interval=0.01)
+        # ready_check succeeding while socket stays alive returns session.
+        with mock.patch("pythia.interaction._screen.subprocess.run") as run, \
+             mock.patch("pythia.interaction._screen.list_screens", side_effect=[live, live]):
+            run.return_value = subprocess.CompletedProcess([], 0, "", "")
+            started = start_detached("interaction-foo", ["python3"], ready_check=lambda s: s.sty == "1234.interaction-foo", poll_interval=0.01)
+        self.assertEqual(started.sty, "1234.interaction-foo")
 
     def test_attach_screen_checks_tty_sty_and_execs_d_r(self):
         with mock.patch.object(os, "execvp") as execvp, \
@@ -177,6 +193,7 @@ class CliDetachAttachSeedTests(unittest.TestCase):
                  mock.patch("pythia.interaction.cli.list_screens", return_value=()), \
                  mock.patch("pythia.interaction.cli._command_line", return_value=cmd), \
                  mock.patch("sys.argv", ["cli.py", "--registry", str(reg), "-S", "alpha", "-d", "--seed"]), \
+                 mock.patch("pythia.interaction.cli._build_model", return_value=None) as build_probe, \
                  mock.patch("pythia.interaction.cli.start_detached", return_value=ScreenSession("777.interaction-alpha", 777, "interaction-alpha", "Detached")) as started, \
                  mock.patch("sys.stdin.isatty", return_value=False), \
                  mock.patch("sys.stdout.isatty", return_value=False):
@@ -185,12 +202,38 @@ class CliDetachAttachSeedTests(unittest.TestCase):
             self.assertIn("Started detached session 777.interaction-alpha", out)
             self.assertIn("ipythia -S alpha --attach", out)
             self.assertIn("screen -RR interaction-alpha", out)
+            build_probe.assert_called_once()
             started.assert_called_once()
             self.assertEqual(started.call_args.args[0], "interaction-alpha")
             self.assertEqual(
                 started.call_args.args[1],
                 ["python3", "-P", "-m", "pythia.interaction.cli", "--registry", str(reg), "-S", "alpha", "--seed"],
             )
+            self.assertIsNotNone(started.call_args.kwargs.get("ready_check"))
+            # Missing endpoint credential fails synchronously before spawning screen.
+            with mock.patch("pythia.interaction.cli.default_registry_path", return_value=reg), \
+                 mock.patch("pythia.interaction.cli.shutil.which", return_value="/usr/bin/screen"), \
+                 mock.patch("pythia.interaction.cli.list_screens", return_value=()), \
+                 mock.patch("pythia.interaction.cli._command_line", return_value=cmd), \
+                 mock.patch("sys.argv", ["cli.py", "--registry", str(reg), "-S", "alpha", "-d", "--seed"]), \
+                 mock.patch("pythia.interaction.cli._build_model", side_effect=ValueError("Required endpoint credential is unavailable.")), \
+                 mock.patch("pythia.interaction.cli.start_detached") as not_started:
+                rc, _out, err = self._run_main(None)
+            self.assertEqual(rc, 1)
+            self.assertIn("Required endpoint credential is unavailable.", err)
+            not_started.assert_not_called()
+            # Non-default --registry is preserved in the printed Attach hint.
+            other_reg = Path(tmp) / "other"
+            with mock.patch("pythia.interaction.cli.default_registry_path", return_value=other_reg), \
+                 mock.patch("pythia.interaction.cli.shutil.which", return_value="/usr/bin/screen"), \
+                 mock.patch("pythia.interaction.cli.list_screens", return_value=()), \
+                 mock.patch("pythia.interaction.cli._command_line", return_value=cmd), \
+                 mock.patch("sys.argv", ["cli.py", "--registry", str(reg), "-S", "alpha", "-d", "--seed"]), \
+                 mock.patch("pythia.interaction.cli._build_model", return_value=None), \
+                 mock.patch("pythia.interaction.cli.start_detached", return_value=ScreenSession("778.interaction-alpha-123456", 778, "interaction-alpha-123456", "Detached")):
+                rc, out, err = self._run_main(None)
+            self.assertEqual(rc, 0, err)
+            self.assertIn(f"ipythia --registry {reg} -S alpha --attach", out)
             # Refuses existing screen socket.
             existing = (ScreenSession("777.interaction-alpha", 777, "interaction-alpha", "Detached"),)
             with mock.patch("pythia.interaction.cli.default_registry_path", return_value=reg), \
@@ -259,6 +302,17 @@ class CliDetachAttachSeedTests(unittest.TestCase):
         with mock.patch("pythia.interaction.cli.check_cli_save"):
             rc, _out, err = self._run_main(["--rebooted=check", "--seed=auto", "--headless", "--save", "/tmp/unused-reboot-seed"])
         self.assertEqual(rc, 0, err)
+
+    def test_main_pops_detach_error_env_and_records_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            err_file = Path(tmp) / "detach.err"
+            err_file.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {DETACH_ERROR_ENV: str(err_file)}, clear=False):
+                rc, _out, err = self._run_main(["--detach", "--attach"])
+                self.assertNotIn(DETACH_ERROR_ENV, os.environ)
+            self.assertEqual(rc, 1)
+            self.assertIn("cannot be combined", err)
+            self.assertIn("cannot be combined", err_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -10,11 +10,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
-from typing import Iterable, List, Optional, Sequence, Tuple
+from contextlib import suppress
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 SCREEN_PREFIX = "interaction-"
 MAX_SCREEN_NAME_LEN = 50
+DETACH_ERROR_ENV = "PYTHIA_DETACH_ERROR_FILE"
 AUTO_SEED_PROMPT = (
     "This session was started with --seed=auto. Use icron to call help('motd') and orient "
     "yourself (session identity, shared resources, and active services). If mail is active, "
@@ -191,57 +194,98 @@ def strip_detach_flags(
     return result
 
 
+def _read_startup_error(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return text
+
+
 def start_detached(
     screen_name: str,
     child_argv: Sequence[str],
     *,
     cwd: Optional[str] = None,
     screen_bin: str = "screen",
-    timeout: float = 2.0,
+    timeout: float = 5.0,
     stability: float = 0.3,
     poll_interval: float = 0.05,
+    ready_check: Optional[Callable[[ScreenSession], bool]] = None,
 ) -> ScreenSession:
     """Launch ``child_argv`` inside a fresh detached GNU ``screen`` session."""
     if not child_argv:
         raise ScreenError("cannot start detached session: command line is unknown")
-    cmd = [screen_bin, "-dmS", screen_name, *child_argv]
+    fd, err_name = tempfile.mkstemp(prefix="pythia-detach-", suffix=".err")
+    os.close(fd)
+    err_path = Path(err_name)
+    env = {**os.environ, DETACH_ERROR_ENV: err_name}
     try:
-        result = subprocess.run(
-            cmd,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError as exc:
-        raise ScreenError(f"failed to start {screen_bin!r}: {exc}") from exc
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip()
-        raise ScreenError(
-            f"{screen_bin} -dmS {screen_name} failed ({result.returncode}): {detail}"
-        )
-    deadline = time.monotonic() + max(0.0, timeout)
-    found: Optional[ScreenSession] = None
-    while True:
-        found = find_screen(screen_name, list_screens(screen_bin))
-        if found is not None:
-            break
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(poll_interval)
-    if found is None:
-        raise ScreenError(
-            f"detached screen session {screen_name!r} failed to stay running on startup"
-        )
-    if stability > 0:
-        time.sleep(stability)
-        still = find_screen(found.sty, list_screens(screen_bin))
-        if still is None:
-            raise ScreenError(
-                f"detached screen session {found.sty} exited immediately on startup"
+        cmd = [screen_bin, "-dmS", screen_name, *child_argv]
+        try:
+            result = subprocess.run(
+                cmd,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
             )
-        return still
-    return found
+        except OSError as exc:
+            raise ScreenError(f"failed to start {screen_bin!r}: {exc}") from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            raise ScreenError(
+                f"{screen_bin} -dmS {screen_name} failed ({result.returncode}): {detail}"
+            )
+        deadline = time.monotonic() + max(0.0, timeout)
+        found: Optional[ScreenSession] = None
+        while True:
+            found = find_screen(screen_name, list_screens(screen_bin))
+            if found is not None:
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(poll_interval)
+        if found is None:
+            detail = _read_startup_error(err_path)
+            suffix = f": {detail}" if detail else ""
+            raise ScreenError(
+                f"detached screen session {screen_name!r} failed to stay running on startup{suffix}"
+            )
+        if ready_check is not None:
+            while True:
+                if ready_check(found):
+                    still = find_screen(found.sty, list_screens(screen_bin))
+                    if still is not None:
+                        return still
+                    found_now = None
+                else:
+                    found_now = find_screen(found.sty, list_screens(screen_bin))
+                if found_now is None:
+                    detail = _read_startup_error(err_path)
+                    suffix = f": {detail}" if detail else ""
+                    raise ScreenError(
+                        f"detached screen session {found.sty} exited during startup{suffix}"
+                    )
+                found = found_now
+                if time.monotonic() >= deadline:
+                    return found
+                time.sleep(poll_interval)
+        if stability > 0:
+            time.sleep(stability)
+            still = find_screen(found.sty, list_screens(screen_bin))
+            if still is None:
+                detail = _read_startup_error(err_path)
+                suffix = f": {detail}" if detail else ""
+                raise ScreenError(
+                    f"detached screen session {found.sty} exited immediately on startup{suffix}"
+                )
+            return still
+        return found
+    finally:
+        with suppress(OSError):
+            err_path.unlink()
 
 
 def attach_screen(target: str, *, screen_bin: str = "screen") -> None:
@@ -255,6 +299,7 @@ def attach_screen(target: str, *, screen_bin: str = "screen") -> None:
 
 __all__ = [
     "AUTO_SEED_PROMPT",
+    "DETACH_ERROR_ENV",
     "MAX_SCREEN_NAME_LEN",
     "SCREEN_PREFIX",
     "ScreenError",
